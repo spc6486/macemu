@@ -1,3 +1,7 @@
+### BookMac on Raspberry Pi 5
+
+See [the BookMac build and regression guide](BOOKMAC.md) for the SheepShaver audio and serial fixes on this branch.
+
 #### BasiliskII
 ```
 macOS     x86_64 JIT / arm64 non-JIT
