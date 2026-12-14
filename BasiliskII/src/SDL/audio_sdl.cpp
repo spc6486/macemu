@@ -19,6 +19,7 @@
  */
 
 #include "sysdeps.h"
+#include <atomic>
 
 #include "my_sdl.h"
 #if !SDL_VERSION_ATLEAST(3, 0, 0)
@@ -54,9 +55,45 @@ static int speaker_volume = MAC_MAX_VOLUME;
 static bool main_mute = false;
 static bool speaker_mute = false;
 
+// Underrun recovery: watchdog thread detects when the audio callback
+// is stuck in SDL_SemWait (emulated Mac didn't respond) and posts
+// the semaphore to unblock it.  Zero overhead in the normal path —
+// the callback still uses plain SDL_SemWait.
+static const Uint32 AUDIO_IRQ_TIMEOUT_MS = 80;
+static SDL_Thread *audio_watchdog_thread = NULL;
+static std::atomic<bool> audio_watchdog_running(false);
+static std::atomic<bool> audio_callback_waiting(false);
+static std::atomic<Uint32> audio_wait_start(0);
+static std::atomic<bool> audio_irq_pending(false);		// set when watchdog force-posts
+static std::atomic<int> audio_underrun_count(0);
+static std::atomic<bool> audio_stopping(true);
+
 // Prototypes
 static void stream_func(void *arg, uint8 *stream, int stream_len);
 static int get_audio_volume();
+static int audio_watchdog_func(void *arg);
+
+// Watchdog thread: polls every 10ms, force-posts semaphore if callback
+// has been blocked longer than AUDIO_IRQ_TIMEOUT_MS.
+static int audio_watchdog_func(void *arg)
+{
+	while (audio_watchdog_running) {
+		SDL_Delay(10);
+		if (audio_callback_waiting &&
+			(SDL_GetTicks() - audio_wait_start) > AUDIO_IRQ_TIMEOUT_MS) {
+			// The callback is stuck — the emulated Mac didn't respond.
+			audio_irq_pending = true;
+			audio_underrun_count++;
+			if (audio_underrun_count == 1 || (audio_underrun_count % 100) == 0) {
+				fprintf(stderr, "WARNING: audio underrun #%d (watchdog timeout %dms)\n",
+						audio_underrun_count.load(), AUDIO_IRQ_TIMEOUT_MS);
+			}
+			SDL_SemPost(audio_irq_done_sem);  // unblock the callback
+			audio_callback_waiting = false;    // prevent re-firing
+		}
+	}
+	return 0;
+}
 
 
 /*
@@ -126,11 +163,14 @@ static bool open_sdl_audio(void)
 #endif
 	printf("Using SDL/%s audio output\n", driver_name ? driver_name : "");
 	silence_byte = audio_spec.silence;
-	SDL_PauseAudio(0);
 
 	// Sound buffer size = 4096 frames
 	audio_frames_per_block = audio_spec.samples;
 	audio_mix_buf = (uint8*)malloc(audio_spec.size);
+	if (!audio_mix_buf) {
+		SDL_CloseAudio();
+		return false;
+	}
 	return true;
 }
 
@@ -145,8 +185,15 @@ static bool open_audio(void)
 	// Device opened, set AudioStatus
 	set_audio_status_format();
 
-	// Everything went fine
+	// Start watchdog thread for underrun recovery
+	audio_watchdog_running = true;
+	audio_watchdog_thread = SDL_CreateThread(audio_watchdog_func, "AudioWatchdog", NULL);
+
+	// A format change reuses the semaphore from the previous device.
+	while (SDL_SemTryWait(audio_irq_done_sem) == 0) {}
 	audio_open = true;
+	audio_stopping = false;
+	SDL_PauseAudio(0);
 	return true;
 }
 
@@ -166,6 +213,8 @@ void AudioInit(void)
 
 	// Init semaphore
 	audio_irq_done_sem = SDL_CreateSemaphore(0);
+	if (!audio_irq_done_sem)
+		return;
 #ifdef BINCUE
 	InitBinCue();
 #endif
@@ -178,8 +227,48 @@ void AudioInit(void)
  *  Deinitialization
  */
 
+// SDL holds its audio lock while running stream_func. Wake the callback
+// BEFORE taking that lock or closing the device, even without a watchdog.
+static void cancel_audio_request()
+{
+	audio_stopping = true;
+	if (audio_irq_done_sem)
+		SDL_SemPost(audio_irq_done_sem);
+}
+
+#if defined(SHEEPSHAVER) && defined(USE_SDL2)
+void audio_begin_reset()
+{
+	if (!audio_open)
+		return;
+	cancel_audio_request();
+	SDL_LockAudio();
+	ClearInterruptFlag(INTFLAG_AUDIO);
+}
+
+void audio_end_reset()
+{
+	if (!audio_open)
+		return;
+	while (SDL_SemTryWait(audio_irq_done_sem) == 0) {}
+	audio_irq_pending = false;
+	audio_underrun_count = 0;
+	audio_stopping = false;
+	SDL_UnlockAudio();
+}
+#endif
+
 static void close_audio(void)
 {
+	if (!audio_open)
+		return;
+	cancel_audio_request();
+	// Stop watchdog thread
+	if (audio_watchdog_thread) {
+		audio_watchdog_running = false;
+		SDL_WaitThread(audio_watchdog_thread, NULL);
+		audio_watchdog_thread = NULL;
+	}
 	// Close audio device
 #if defined(BINCUE)
 	CloseAudio_bincue();
@@ -188,6 +277,9 @@ static void close_audio(void)
 	free(audio_mix_buf);
 	audio_mix_buf = NULL;
 	audio_open = false;
+	audio_underrun_count = 0;
+	audio_irq_pending = false;
+	audio_callback_waiting = false;
 }
 
 void AudioExit(void)
@@ -200,6 +292,7 @@ void AudioExit(void)
 	// Delete semaphore
 	if (audio_irq_done_sem)
 		SDL_DestroySemaphore(audio_irq_done_sem);
+	audio_irq_done_sem = NULL;
 }
 
 
@@ -227,14 +320,57 @@ void audio_exit_stream()
 
 static void stream_func(void *arg, uint8 *stream, int stream_len)
 {
+	if (audio_stopping) {
+		memset(stream, silence_byte, stream_len);
+		return;
+	}
 	if (AudioStatus.num_sources) {
+
+		// If the watchdog force-posted the semaphore last time,
+		// drain any stale posts before triggering a new interrupt.
+		if (audio_irq_pending) {
+			while (SDL_SemTryWait(audio_irq_done_sem) == 0)
+				;  // drain all stale posts
+			audio_irq_pending = false;
+		}
+
+		// A stale-post drain can consume the cancellation wakeup.
+		if (audio_stopping) {
+			memset(stream, silence_byte, stream_len);
+			return;
+		}
+
 		// Trigger audio interrupt to get new buffer
 		D(bug("stream: triggering irq\n"));
 		SetInterruptFlag(INTFLAG_AUDIO);
 		TriggerInterrupt();
 		D(bug("stream: waiting for ack\n"));
-		SDL_SemWait(audio_irq_done_sem);
+
+		// Wait for the emulated Mac to respond.  Plain SDL_SemWait
+		// for zero overhead.  The watchdog thread will force-post
+		// the semaphore if we're stuck too long.
+		audio_wait_start = SDL_GetTicks();
+		audio_callback_waiting = true;
+		int result = SDL_SemWait(audio_irq_done_sem);
+		audio_callback_waiting = false;
+
+		if (result != 0 || audio_stopping || !audio_data) {
+			memset(stream, silence_byte, stream_len);
+			return;
+		}
+
+		// If the watchdog fired, fill with silence
+		if (audio_irq_pending)
+			goto silence;
+
 		D(bug("stream: ack received\n"));
+
+		// Successful handoff — reset underrun tracking
+		if (audio_underrun_count > 0) {
+			fprintf(stderr, "Audio recovered after %d underrun(s)\n",
+					audio_underrun_count.load());
+			audio_underrun_count = 0;
+		}
 
 		// Get size of audio data
 		uint32 apple_stream_info = ReadMacInt32(audio_data + adatStreamInfo);
@@ -283,6 +419,11 @@ static void stream_func(void *arg, uint8 *stream, int stream_len)
 void AudioInterrupt(void)
 {
 	D(bug("AudioInterrupt\n"));
+
+	// A delayed interrupt can arrive after reset, before the new guest
+	// has created its sound component. Never access low memory via zero.
+	if (audio_stopping || !audio_data || !audio_irq_done_sem)
+		return;
 
 	// Get data from apple mixer
 	if (AudioStatus.mixer) {
