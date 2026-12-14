@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run after building SheepShaver on Linux with SDL2.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../src/Unix"
+if [[ ! -f config.h || ! -f obj/sshpty.o ]]; then
+    echo "Build SheepShaver first (see BOOKMAC.md)." >&2
+    exit 1
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+read -ra sdl_flags <<< "$(sdl2-config --cflags)"
+flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
+       -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..
+       "${sdl_flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread)
+"${CXX:-g++}" "${flags[@]}" "$here/audio_regression.cpp" -o "$tmp/audio" -lSDL2
+"${CXX:-g++}" "${flags[@]}" "$here/serial_regression.cpp" obj/sshpty.o \
+    -Wl,--wrap=read,--wrap=write -o "$tmp/serial" -lutil
+SDL_AUDIODRIVER=dummy timeout -k 2s 20s "$tmp/audio"
+timeout -k 2s 20s "$tmp/serial"
