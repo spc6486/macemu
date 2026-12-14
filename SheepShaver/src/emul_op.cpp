@@ -287,6 +287,21 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			D(bug("*** RESET ***\n"));
 			tick_inhibit = true;
 			CDROMRemount(); // for System 7.x
+#if defined(__linux__) && defined(HAVE_PTHREAD_CANCEL)
+			// The guest heap is being rebuilt. Discard old deferred tasks
+			// without calling Mac_sysfree on pointers from the old system.
+			for (int port = 0; port < 2; ++port) {
+				SERDPort *p = the_serd_port[port];
+				if (!p || !p->is_open)
+					continue;
+				p->close();
+				p->is_open = false;
+				p->read_pending = p->write_pending = false;
+				p->read_done = p->write_done = false;
+				p->dt_store = p->input_dt = p->output_dt = 0;
+			}
+			ClearInterruptFlag(INTFLAG_SERIAL);
+#endif
 			TimerReset();
 			MacOSUtilReset();
 			EtherResetCachedAllocation();

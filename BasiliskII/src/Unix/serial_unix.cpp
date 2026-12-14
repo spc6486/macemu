@@ -531,15 +531,25 @@ int16 XSERDPort::close()
 {
 	// Kill threads
 	if (input_thread_active) {
+#if defined(SHEEPSHAVER) && defined(__linux__) && defined(HAVE_PTHREAD_CANCEL)
+		// A semaphore wake alone cannot release a worker blocked in I/O.
+		pthread_cancel(input_thread);
+#else
 		quitting = true;
 		sem_post(&input_signal);
+#endif
 		pthread_join(input_thread, NULL);
 		input_thread_active = false;
 		sem_destroy(&input_signal);
 	}
 	if (output_thread_active) {
+#if defined(SHEEPSHAVER) && defined(__linux__) && defined(HAVE_PTHREAD_CANCEL)
+		// A semaphore wake alone cannot release a worker blocked in I/O.
+		pthread_cancel(output_thread);
+#else
 		quitting = true;
 		sem_post(&output_signal);
+#endif
 		pthread_join(output_thread, NULL);
 		output_thread_active = false;
 		sem_destroy(&output_signal);
