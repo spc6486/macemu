@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Run after building Basilisk II on Linux with SDL2 and direct addressing.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../src/Unix"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+read -ra sdl_flags <<< "$(sdl2-config --cflags)"
+flags=(-DHAVE_CONFIG_H -DMEM_BULK -DDIRECT_ADDRESSING -DUPDATE_UAE -DFPU_MPFR
+       -I../uae_cpu_2021 -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..
+       "${sdl_flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread)
+tests="$here/../../../SheepShaver/tests/bookmac"
+"${CXX:-g++}" "${flags[@]}" "$tests/audio_regression.cpp" -o "$tmp/audio" -lSDL2
+"${CXX:-g++}" "${flags[@]}" "$tests/serial_regression.cpp" obj/sshpty.o obj/strlcpy.o \
+    -Wl,--wrap=read,--wrap=write -o "$tmp/serial" -lutil
+SDL_AUDIODRIVER=dummy timeout -k 2s 20s "$tmp/audio"
+timeout -k 2s 20s "$tmp/serial"

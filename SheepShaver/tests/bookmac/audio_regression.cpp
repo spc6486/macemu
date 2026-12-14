@@ -1,8 +1,12 @@
 #include "audio_sdl.cpp"
 #include "audio.cpp"
 #include <cassert>
+#ifdef SHEEPSHAVER
 decltype(VMBaseDiff) VMBaseDiff{};
 uint8 gKernelData[0x2000]{};
+#else
+decltype(MEMBaseDiff) MEMBaseDiff{};
+#endif
 static std::atomic<bool> requested(false);
 void SetInterruptFlag(uint32) { requested = true; }
 void ClearInterruptFlag(uint32) { requested = false; }
@@ -31,10 +35,11 @@ int main()
         AudioStatus.num_sources = 1;
         AudioStatus.mixer = 456;
         open_count = 2;
+        AudioAvailable = true;
         SDL_PauseAudio(0);
         await_request();
         AudioReset();
-        assert(!audio_data && !AudioStatus.mixer && !AudioStatus.num_sources && !open_count);
+        assert(!AudioAvailable && !audio_data && !AudioStatus.mixer && !AudioStatus.num_sources && !open_count);
         assert(!audio_callback_waiting && !requested && !SDL_SemValue(audio_irq_done_sem));
         SDL_LockAudio();
         audio_data = 123;

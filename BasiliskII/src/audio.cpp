@@ -61,14 +61,14 @@ int SoundInGain = 65536; // FIXED 4-byte from 0.5 to 1.5; this is middle value (
  *  Reset audio emulation
  */
 
-#if defined(SHEEPSHAVER) && defined(USE_SDL_AUDIO) && defined(USE_SDL2)
+#if defined(USE_SDL_AUDIO) && defined(USE_SDL2)
 extern void audio_begin_reset();
 extern void audio_end_reset();
 #endif
 
 void AudioReset(void)
 {
-#if defined(SHEEPSHAVER) && defined(USE_SDL_AUDIO) && defined(USE_SDL2)
+#if defined(USE_SDL_AUDIO) && defined(USE_SDL2)
 	audio_begin_reset();
 	// These handles and component opens belong to the previous guest.
 	AudioStatus.num_sources = 0;

@@ -236,7 +236,7 @@ static void cancel_audio_request()
 		SDL_SemPost(audio_irq_done_sem);
 }
 
-#if defined(SHEEPSHAVER) && defined(USE_SDL2)
+#if defined(USE_SDL2)
 void audio_begin_reset()
 {
 	if (!audio_open)

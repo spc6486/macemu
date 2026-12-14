@@ -4,9 +4,13 @@
 #include <cassert>
 #include <pty.h>
 
-uint8 gKernelData[0x2000]{};
 static uint8 guest[4096];
+#ifdef SHEEPSHAVER
+uint8 gKernelData[0x2000]{};
 decltype(VMBaseDiff) VMBaseDiff = reinterpret_cast<uintptr>(guest);
+#else
+decltype(MEMBaseDiff) MEMBaseDiff = reinterpret_cast<uintptr>(guest);
+#endif
 static std::atomic<bool> entered(false);
 static std::atomic<bool> completed(false);
 

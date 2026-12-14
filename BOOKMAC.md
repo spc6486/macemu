@@ -1,4 +1,4 @@
-# SheepShaver on BookMac
+# SheepShaver and Basilisk II on BookMac
 
 The `bookmac` branch starts at [kanjitalk755/macemu revision 23ea263](https://github.com/kanjitalk755/macemu/commit/23ea263e01198b5726657d48ecf89125484548c9).
 This is the source base used for the BookMac production build. The fork's
@@ -31,6 +31,32 @@ installed emulator alone. For a first boot, use your own compatible ROM
 and disposable copies of your disks and preferences. Never open the same
 writable image in two emulators.
 
+## Basilisk II on Raspberry Pi 5
+
+Use the same build dependencies plus `libmpfr-dev` and `libgmp-dev`.
+From the repository root on the Pi, build in a clean checkout.
+
+```sh
+cd BasiliskII/src/Unix
+CPPFLAGS=-DMEM_BULK ./autogen.sh --enable-sdl-video=yes --enable-sdl-audio=yes --with-bincue
+make -j1 CXX="g++ -DBOOKMAC_COLD_RESET" BasiliskII
+cd ../../..
+./BasiliskII/tests/bookmac/run.sh
+```
+
+The BookMac target uses direct addressing, UAE 2021, MPFR and SDL2.
+The test runner uses the shared audio and serial fixtures with Basilisk II's
+own headers and guest address mapping. The output binary is
+`BasiliskII/src/Unix/BasiliskII`. Emulator Manager only enables internal
+telemetry for verified executable hashes. Check the new build's symbols
+and update the monitor profile when deploying a different executable.
+
+For live testing, use a disposable writable system disk, a read-only games
+disk and a separate preferences file. Check playback at both the stream
+and sink monitor, quit the game, restart in Finder, verify Gateway replies
+and repeat playback. Test normal Finder shutdown and verify the wrapper's
+exit status. Keep production disks closed during these tests.
+
 ## What changed
 
 - An SDL watchdog checks pending audio requests every 10 ms. After an
@@ -44,9 +70,15 @@ writable image in two emulators.
   open allocates new tasks. Closing a port can cancel workers blocked in
   host reads or writes.
 
-The SDL backend is shared. Rebuilding BasiliskII from this branch also
-includes the shared SDL changes. Validation here covers SheepShaver on
-Linux with SDL2. The external BookMac monitoring services are independent.
+Both SDL2 builds now use the same reset hooks. Basilisk II discards its
+68k serial tasks on Linux restart, just as SheepShaver does for PowerPC.
+
+The BookMac build opts into `BOOKMAC_COLD_RESET`. It clears volatile
+Mac RAM before creating the new boot globals, as a power cycle would.
+This avoids carrying the previous guest heap into the next boot.
+Disk images, ROM and saved PRAM are separate. **Do not enable this
+option if a guest RAM disk must survive Restart.** Omit the CXX override
+for the standard warm restart behavior. Use a clean build when switching.
 
 ## Regression checks
 

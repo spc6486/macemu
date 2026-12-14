@@ -88,11 +88,31 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 			D(bug("*** RESET ***\n"));
 			tick_inhibit = true;
 			CDROMRemount(); // for System 7.x
+#if defined(__linux__) && defined(HAVE_PTHREAD_CANCEL)
+			// The guest heap is being rebuilt. Discard old deferred tasks
+			// without calling Mac_sysfree on pointers from the old system.
+			for (int port = 0; port < 2; ++port) {
+				SERDPort *p = the_serd_port[port];
+				if (!p || !p->is_open)
+					continue;
+				p->close();
+				p->is_open = false;
+				p->read_pending = p->write_pending = false;
+				p->read_done = p->write_done = false;
+				p->input_dt = p->output_dt = 0;
+			}
+			ClearInterruptFlag(INTFLAG_SERIAL);
+#endif
 			TimerReset();
 			EtherReset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO
 			PlayStartupSound();
+#endif
+#ifdef BOOKMAC_COLD_RESET
+			// This target has no guest RAM disk. Recreate the power-on
+			// contents of volatile Mac RAM before rebuilding BootGlobs.
+			Mac_memset(RAMBaseMac, 0, RAMSize);
 #endif
 			// Create BootGlobs at top of memory
 			Mac_memset(RAMBaseMac + RAMSize - 4096, 0, 4096);
