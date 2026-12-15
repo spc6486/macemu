@@ -129,3 +129,80 @@ struct MBlock {
         return reinterpret_cast<Word(*)(Word*,const void*,Word*)>(page.code)(file,data,&nz);
     }
 };
+
+// Translate up to four operations and optionally consume a direct branch.
+// The first operation may load data. Later addresses could depend on a
+// translated result, so end the prefix before any subsequent memory access.
+struct PBlock {
+    Word ops[5]={};
+    unsigned n=0, hits=0;
+    bool branch=false;
+    Page page;
+    static bool indexed(Word op) { return op>>26==31 && (op&2047)==174; }
+    static bool load_op(Word op) { return op>>26==32 || indexed(op); }
+    bool compile() {
+        Word *start=page.begin(64);
+        if (!start) return false;
+        Writer w(start);
+        for (unsigned i=0;i<n-unsigned(branch);i++) {
+            Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
+            if (k==32) w.read_be(w.output(d));
+            else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
+            else if (k==31) {
+                bool add=(op&2047)==532, mul=(op&2047)==470;
+                unsigned src=w.reg(add||mul?a:d), rhs=w.reg(b);
+                unsigned out=w.output(add||mul?d:a);
+                Word code=add?0x0b000000:mul?0x1b007c00:0x2a000000;
+                *w.p++=code|(rhs<<16)|(src<<5)|out;
+            } else {
+                bool add=k==14 || k==15;
+                unsigned src=add&&!a?31:w.reg(add?a:d);
+                Word imm=(k&1)?op<<16:add?Word(int16_t(op)):op&65535;
+                w.constant(15,imm);
+                *w.p++=(add?0x0b0f0000:0x2a0f0000)|(src<<5)|w.output(add?d:a);
+            }
+        }
+        w.flush();
+        *w.p++=ret;
+        return page.seal(w.p);
+    }
+    template<class Decoded>
+    bool ready(const Decoded *di,unsigned size) {
+        if (!size || page.failed) return false;
+        if (n) {
+            if (size<n || (branch && size!=n)) return false;
+            for (unsigned i=0;i<n;i++) if (ops[i]!=di[i].opcode) return false;
+            return true;
+        }
+        if (++hits<32) return false;
+        hits=0;
+        for (unsigned i=0;i<size && i<5;i++) {
+            Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
+            if (i && k==18 && i+1==size) { branch=true; n++; break; }
+            if (i==4 || i+1==size) break;
+            if ((!i && load_op(op)) || k==14 || k==15 || k==24 || k==25 ||
+                (k==31 && (xo==532 || xo==470 || xo==888))) n++;
+            else break;
+        }
+        return n && compile();
+    }
+    Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,bool &ok) {
+        ok=false;
+        const uint8_t *data=nullptr;
+        Word op=ops[0];
+        if (load_op(op)) {
+            unsigned a=(op>>16)&31;
+            Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
+            data=ram_word(host,base,size,addr&~Word(3));
+            if (!data || (!indexed(op) && (addr&3))) return pc;
+            data+=addr&3;
+        }
+        reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);
+        ok=true;
+        if (!branch) return pc+4*n;
+        Word br=ops[n-1], disp=br&0x03fffffc;
+        if (disp&0x02000000) disp|=0xfc000000;
+        if (br&1) link=pc+4*n;
+        return ((br&2)?0:pc+4*(n-1))+disp;
+    }
+};

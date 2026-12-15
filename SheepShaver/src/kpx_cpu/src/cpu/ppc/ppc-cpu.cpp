@@ -49,6 +49,9 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
+extern uint32 RAMBase, RAMSize;
+extern uint8 *RAMBaseHost;
+unsigned long block_ops, block_errors, block_loads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
 #endif
 #include "xlowmem.h"
@@ -752,35 +755,39 @@ void powerpc_cpu::execute(uint32 entry)
 				static thread_local auto mode = a64leaf::mode();
 				if (mode != a64leaf::Off && bi->size > 1 && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
-					static thread_local a64leaf::PPC jit;
-					uint32 shadow[32];
-					uint32 *file = regs().gpr;
-					if (mode == a64leaf::Verify) {
-						memcpy(shadow, file, sizeof(shadow));
-						file = shadow;
-					}
-					// Leave the terminating instruction to the interpreter.
-					prefix = jit.run(pc(), bi->di, bi->size-1, file);
-					if (prefix) {
-						leaf_ops += prefix;
-						for (unsigned j=0; j<prefix; ++j)
-							if (jit.extended(bi->di[j].opcode)) ++leaf_extended;
-						if (mode == a64leaf::Verify) {
-							uint32 expected = pc() + 4*prefix;
-							for (unsigned i=0; i<prefix; ++i)
-								bi->di[i].execute(this, bi->di[i].opcode);
-							if (pc()!=expected || memcmp(shadow, regs().gpr, sizeof(shadow))) {
-								++leaf_errors;
-								mode = a64leaf::Off;
+					static thread_local a64leaf::PBlock blocks[256];
+					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];
+					if (block.ready(bi->di,bi->size)) {
+						uint32 shadow[32], *file=regs().gpr, link=lr();
+						if (mode==a64leaf::Verify) {
+							memcpy(shadow,file,sizeof(shadow));
+							file=shadow;
+						}
+						bool ok;
+						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok);
+						if (ok) {
+							prefix=block.n;
+							block_ops+=prefix;
+							if (block.load_op(block.ops[0])) ++block_loads;
+							if (mode==a64leaf::Verify) {
+								for (unsigned i=0;i<prefix;i++)
+									bi->di[i].execute(this,bi->di[i].opcode);
+								if (pc()!=next || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow))) {
+									++block_errors;
+									mode=a64leaf::Off;
+								}
+							} else {
+								pc()=next;
+								lr()=link;
 							}
-						} else increment_pc(4*prefix);
+						}
 					}
 				}
 #endif
 				const int r = (bi->size-prefix) % 4;
 				di = bi->di + prefix + r;
 				int n = (bi->size - prefix + 3) / 4;
-				switch (r) {
+				if (n) switch (r) {
 				case 0: do {
 						di += 4;
 						di[-4].execute(this, di[-4].opcode);

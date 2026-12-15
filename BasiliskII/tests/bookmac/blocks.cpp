@@ -34,6 +34,26 @@ int main() {
     for (int i=0;i<32;i++) load.ready([&](unsigned j){return seq[j];});
     assert(load.base==9 && load.run(f,addr,nz)==14);
     assert(f[0]==0x80000001 && f[1]==0x18000 && nz==f[1]);
-    puts("68K block tests passed");
+    struct Insn { Word opcode; };
+    Insn code[]={{0x80640000},{0x3883ffff},{0x7ca41a14},{0x7cc521d6},{0x4bfffff1}};
+    PBlock p;
+    bool ok;
+    Word g[32]={}, lr=0;
+    for (int i=0;i<32;i++) p.ready(code,5);
+    assert(p.n==5 && p.branch);
+    g[4]=0x11001;
+    p.run(400,g,lr,ram,0x10000,sizeof ram,ok);
+    assert(!ok && lr==0 && g[3]==0);
+    for (int i=0;i<100000;i++) {
+        Word x=rand();
+        for (int j=0;j<4;j++) ram[4096+j]=x>>(24-8*j);
+        g[4]=0x11000;
+        assert(p.run(400,g,lr,ram,0x10000,sizeof ram,ok)==400);
+        assert(ok && lr==420 && g[3]==x && g[4]==x-1 &&
+            g[5]==x+x-1 && g[6]==g[5]*g[4]);
+    }
+    code[0].opcode++;
+    assert(!p.ready(code,5));
+    puts("68K and PPC block tests passed");
 }
 #endif
