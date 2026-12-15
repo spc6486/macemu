@@ -11,6 +11,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/framebuffer.cpp" -o "$tmp/framebuffer"
 "$tmp/framebuffer"
+"${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/tick_wait.cpp" -o "$tmp/tick-wait"
+"$tmp/tick-wait"
+if [[ $(uname -m) == aarch64 ]]; then
+    "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/arm64_leaf.cpp" -o "$tmp/leaf"
+    timeout 20s "$tmp/leaf"
+fi
+"${CXX:-g++}" -std=c++11 -O2 -I../kpx_cpu/include -I../kpx_cpu/src "$here/cache_range.cpp" -o "$tmp/cache"
+"$tmp/cache"
 read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
        -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..

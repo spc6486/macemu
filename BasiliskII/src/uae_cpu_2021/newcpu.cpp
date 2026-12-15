@@ -35,6 +35,11 @@
 #include <cassert>
 
 #include "cpu_emulation.h"
+#include "tick_wait.h"
+#include "arm64_leaf.h"
+#ifdef MACEMU_ARM64_LEAF
+unsigned long leaf_ops, leaf_errors, leaf_extended;
+#endif
 #include "main.h"
 #include "emul_op.h"
 #include "m68k.h"
@@ -1256,6 +1261,36 @@ static void rts68000()
 }
 #endif
 
+#if defined(MACEMU_HAVE_TICK_WAIT) && defined(DIRECT_ADDRESSING)
+static void check_tick_poll()
+{
+	static const bool enabled = tick_wait_enabled();
+	if (!enabled) return;
+	static thread_local TickPoll poll;
+	const uint32 pc = m68k_getpc();
+	// SUBQ #4,SP / _TickCount / MOVE.L (SP)+,D0 / CMP.L d(A5),D0 /
+	// BCS to SUBQ. The fall-through samples TickCount again and adds 2.
+	const uint32 start = pc - 2;
+	if (RAMSize < 20 || start - RAMBaseMac > RAMSize - 20 ||
+		ReadMacInt16(start) != 0x594f || ReadMacInt16(pc+2) != 0x201f ||
+		ReadMacInt16(pc+4) != 0xb0ad || ReadMacInt16(pc+8) != 0x65f4 ||
+		ReadMacInt16(pc+10) != 0x594f || ReadMacInt16(pc+12) != 0xa975 ||
+		ReadMacInt16(pc+14) != 0x201f || ReadMacInt16(pc+16) != 0x5480) {
+		poll.repeats = 0;
+		return;
+	}
+	const uint32 addr = m68k_areg(regs,5) + (int16)ReadMacInt16(pc+6);
+	if (addr - RAMBaseMac > RAMSize - 4 || (addr & 1)) {
+		poll.repeats = 0;
+		return;
+	}
+	const uint32 now = ReadMacInt32(0x16a);
+	if (poll.observe(pc, now, ReadMacInt32(addr),
+		m68k_dreg(regs,0) == now && !regs.spcflags && !regs.intmask))
+		tick_wait_once();
+}
+#endif
+
 void REGPARAM2 op_illg (uae_u32 opcode)
 {
 	if ((opcode & 0xF000) == 0xA000) {
@@ -1272,6 +1307,9 @@ void REGPARAM2 op_illg (uae_u32 opcode)
 			}
 			m68k_setpc(pc + 6);
 		}
+#endif
+#if defined(MACEMU_HAVE_TICK_WAIT) && defined(DIRECT_ADDRESSING)
+		if (opcode == 0xa975) check_tick_poll();
 #endif
 		Exception(0xA,0);
 		return;
@@ -1536,7 +1574,37 @@ void m68k_do_execute (void)
 #ifdef FLIGHT_RECORDER
 	m68k_record_step(m68k_getpc(), cft_map(opcode));
 #endif
-	(*cpufunctbl[opcode])(opcode);
+#if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
+	static thread_local auto mode = a64leaf::mode();
+	if (mode != a64leaf::Off && a64leaf::M68K::index(cft_map(opcode)) >= 0) {
+		static thread_local a64leaf::M68K jit;
+		const uint32 op = cft_map(opcode);
+		uint32 value;
+		if (jit.run(op, regs.regs, value)) {
+			unsigned d = jit.dst(op);
+			if (jit.index(op)>=259) ++leaf_extended;
+			++leaf_ops;
+			if (mode == a64leaf::Verify) {
+				const unsigned x = GET_XFLG();
+				(*cpufunctbl[opcode])(opcode);
+				if (m68k_dreg(regs,d)!=value || m68k_getpc()!=pc+2 ||
+					GET_NFLG()!=(value>>31) || GET_ZFLG()!=(value==0) ||
+					GET_VFLG() || GET_CFLG() || GET_XFLG()!=x) {
+					++leaf_errors;
+					mode = a64leaf::Off;
+				}
+			} else {
+				m68k_dreg(regs,d) = value;
+				SET_NFLG(value>>31);
+				SET_ZFLG(value==0);
+				SET_VFLG(0);
+				SET_CFLG(0);
+				m68k_incpc(2);
+			}
+		} else (*cpufunctbl[opcode])(opcode);
+	} else
+#endif
+		(*cpufunctbl[opcode])(opcode);
 	cpu_check_ticks();
 	regs.fault_pc = m68k_getpc();
 

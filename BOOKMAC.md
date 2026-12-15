@@ -131,3 +131,124 @@ pixel of a row. In a live test measure CPU time by thread, guest ticks,
 presentation intervals and audio at the playback monitor. Check that the
 Finder display returns after a guest depth switch. Match brightness and
 record thermal throttling before comparing input power.
+
+## Experimental TickCount waits
+
+On ARM64 Linux with glibc 2.30 or newer and the threaded Unix timers,
+set `MACEMU_TICK_WAIT=1` in the environment of one test launch to enable
+the interpreter experiment. Normal builds default to standard execution.
+The setting is read once per process. Use a fresh process between trials.
+No preference file or desktop service changes are required.
+
+For the Basilisk II timing candidate, configure a fresh tree as above,
+then use the following build command in BasiliskII/src/Unix.
+
+```sh
+make -j2 CXX="g++ -DBOOKMAC_COLD_RESET -DBOOKMAC_TIMING_RELEASE" BasiliskII
+bash ../../tests/bookmac/run.sh
+g++ -std=c++11 -O2 -DBOOKMAC_TIMING_RELEASE ../../tests/bookmac/tick_wait.cpp -o check-release
+./check-release
+nm -C BasiliskII | grep tick_wait_count
+if strings BasiliskII | grep -q MACEMU_ARM64_LEAF; then exit 1; fi
+sha256sum BasiliskII
+```
+
+This configuration enables the 68K wait by default and excludes experimental
+translation. Set `MACEMU_TICK_WAIT=0` before launch to disable the wait.
+Only an unset value or the exact value `1` enables it in this build.
+Changing compiler flags requires rebuilding objects from scratch.
+Keep SheepShaver on the normal build.
+
+The detector is narrowly scoped to the 68K and PowerPC sequences observed
+in Glider PRO. It uses instruction patterns and register values, without
+fixed guest code addresses. It requires repeated polls at the same
+site with the same tick value and a deadline one or two ticks ahead.
+68K waits start after 16 matching polls. PPC requires a fresh 256 matching
+polls before each wait to limit how often it yields.
+On 68K it checks the instructions surrounding the TickCount trap and
+the RAM deadline. On PPC it matches an executed tick load and the taken
+comparison branch at the return site. Unsupported loops are left alone.
+The detector does not predict a deadline across a tick counter wrap.
+
+A matching poll can wait on the Unix idle condition, with a monotonic
+timeout of 500 microseconds. SheepShaver publishes its next scheduled
+tick to the CPU thread. Only attempt a PPC wait when the next tick is
+3.5 to 14.5 ms away. Outside this window, including when a scheduling hint
+is missing or expired, the guest continues executing normally. Normal
+interrupts signal the condition. Scheduler latency can exceed the timeout.
+No guest clock is advanced or instruction bypassed. The diagnostic symbol
+`tick_wait_count` counts attempted waits, not elapsed sleep time.
+
+Test opt-in and default launches on disposable images. Compare desktop,
+music playback, moving gameplay, frame interval tails, input, mode changes
+and clean shutdown. Check for a zero wait delta outside the recognized
+loop. Compare CPU-intensive software separately before wider use. A new
+binary needs independent symbol verification before it can be added to
+Emulator Manager's production telemetry profiles.
+
+### Experimental Linux AArch64 register translation
+
+Use a fresh build and disposable disks. The default is the existing
+interpreter. The switch is independent of the polling experiment and of
+the historical dyngen or UAE compiler options. No additional build
+dependency is required on little-endian Linux AArch64.
+
+* With `MACEMU_ARM64_LEAF=verify`, generated code computes a shadow result.
+  The interpreter still commits guest state. A mismatch increments
+  `leaf_errors` and disables translation for the CPU thread.
+* With `MACEMU_ARM64_LEAF=1`, eligible instructions commit native results.
+  Other values disable the experiment. `leaf_ops` counts guest operations
+  completed through the emitter in either enabled mode. Check for an
+  increasing count in a verification run before drawing conclusions.
+  The mismatch counter is meaningful in verification mode only.
+
+The shared arm64_leaf.h emitter uses page-size-aware anonymous storage.
+Only the emulation thread owns each page. Writes occur with execution
+disabled and the instruction cache is synchronized before execution.
+Publication failure leaves the affected slot on its interpreter path.
+No generated function accesses guest memory, calls helpers or branches
+into another generated block.
+
+SheepShaver translates up to eight leading register instructions from ADDI,
+ADDIS, ORI, ORIS, XORI, XORIS, ADD, SUBF, AND, ANDC, OR, XOR and RLWINM
+without record or overflow updates after 32 observations. Decoded opcode sequences are
+checked on reuse. The final instruction, all remaining instructions and
+the block interrupt checks remain in the interpreter. Active tracing and
+instrumented blocks bypass translation. Each thread has up to 256 code
+pages. Separately, range invalidation now checks the whole active list
+for byte overlap, including interior edits and partial final instructions.
+This favors cache correctness at the potential cost of more scanning.
+
+Basilisk II uses a lazily generated page of integer functions for MOVEQ,
+SWAP, EXT.L, NOT.L, CLR.L, MOVE.L, AND.L, OR.L and EOR.L on data
+registers. `leaf_extended` counts newly supported operations in both
+emulators, including operations checked in verification mode. Each opcode is fetched normally.
+Guest flags, unchanged X, PC updates, tick checks and exception handling
+remain in the CPU loop. Full MMU, debugger and flight recorder builds
+retain the original dispatch. Both experiments cover a small instruction
+subset. They are unsuitable for inferring full translator performance.
+
+The Linux test runners include opcode selection, arithmetic, changed
+guest bytes at a reused PC, and publication fallback. The SheepShaver
+runner also checks cache invalidation across hash boundaries. For games,
+use Doom II's moving attract demo and Duke Nukem 3D's Options → Play
+Recording → Duke Files → Demo 1. Confirm in-game motion from multiple
+captures. Exclude logos, menus, dialogs and stationary views from
+performance reports. Keep display, thermal and guest settings comparable.
+
+### Experimental SheepShaver VIA retry
+
+On Linux AArch64 with the threaded timer configuration above, set
+`MACEMU_RETRY_VIA=1` for one test process. The default is off. This is
+independent of the tick wait and register translator. Nested execution
+can clear the CPU interrupt request while the outer handler still owns
+the saved registers. Remember a pending VIA request in that case. After
+restoring registers, check the real interrupt flags again. If VIA remains
+pending, set the normal handler flag for the next execution boundary.
+Multiple nested requests coalesce. The retry never increments guest
+ticks directly or recursively invokes the handler.
+
+Compare `via_retries`, guest ticks, frame gaps and audio with each wait
+setting. Confirm that a serviced request is not redelivered. Include
+guest resets, shutdown, audio and serial activity in longer testing
+before considering this change for a default build.
