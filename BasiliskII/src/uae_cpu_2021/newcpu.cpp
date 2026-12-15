@@ -1591,80 +1591,57 @@ void m68k_do_execute (void)
 	m68k_record_step(m68k_getpc(), cft_map(opcode));
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
-	static thread_local auto mode = a64leaf::mode();
-#if defined(DIRECT_ADDRESSING) && !defined(USE_CPU_EMUL_SERVICES)
-	// Never cross a tick check, a trace boundary or the end of mapped RAM.
-	if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
-		emulated_ticks < 65531 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
-		RAMSize >= 10 && pc-RAMBaseMac <= RAMSize-10) {
-		static thread_local a64leaf::MBlock blocks[256];
-		auto &b = blocks[((pc>>1)^(pc>>10))&255];
-		auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
-		const uint8 *data=nullptr;
-		if (b.ready(fetch) && (b.base<0 ||
-			(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs[b.base])))) {
-			if (data) ++block_loads;
-			uint32 shadow[16], nz;
-			uint32 *file=regs.regs;
-			if (mode==a64leaf::Verify) {
-				memcpy(shadow,file,sizeof(shadow));
-				file=shadow;
-			}
-			const uint32 target=pc+b.run(file,data,nz);
-			block_ops+=b.n;
-			if (mode==a64leaf::Verify) {
-				const unsigned x=GET_XFLG();
-				for (unsigned i=0;i<b.n;i++) {
-					unsigned raw=cft_map(b.words[i]);
-					(*cpufunctbl[raw])(raw);
+#if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
+	// Only probe TST-led blocks. Per-opcode leaf dispatch dominated
+	// Duke's inner loop even when it did not find a native operation.
+	if ((cft_map(opcode)>>8)==0x4a) {
+		static thread_local auto mode = a64leaf::mode();
+		// Never cross a tick check, a trace boundary or the end of mapped RAM.
+		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
+			emulated_ticks < 65531 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
+			RAMSize >= 10 && pc-RAMBaseMac <= RAMSize-10) {
+			static thread_local a64leaf::MBlock blocks[256];
+			auto &b = blocks[((pc>>1)^(pc>>10))&255];
+			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
+			const uint8 *data=nullptr;
+			if (b.ready(fetch) && (b.base<0 ||
+				(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs[b.base])))) {
+				if (data) ++block_loads;
+				uint32 shadow[16], nz;
+				uint32 *file=regs.regs;
+				if (mode==a64leaf::Verify) {
+					memcpy(shadow,file,sizeof(shadow));
+					file=shadow;
 				}
-				if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
-					GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
-					GET_XFLG()!=x || GET_VFLG() || GET_CFLG()) {
-					++block_errors;
-					mode=a64leaf::Off;
+				const uint32 target=pc+b.run(file,data,nz);
+				block_ops+=b.n;
+				if (mode==a64leaf::Verify) {
+					const unsigned x=GET_XFLG();
+					for (unsigned i=0;i<b.n;i++) {
+						unsigned raw=cft_map(b.words[i]);
+						(*cpufunctbl[raw])(raw);
+					}
+					if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
+						GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
+						GET_XFLG()!=x || GET_VFLG() || GET_CFLG()) {
+						++block_errors;
+						mode=a64leaf::Off;
+					}
+				} else {
+					SET_NFLG(nz>>31);
+					SET_ZFLG(!nz);
+					SET_VFLG(0);
+					SET_CFLG(0);
+					m68k_setpc(target);
 				}
-			} else {
-				SET_NFLG(nz>>31);
-				SET_ZFLG(!nz);
-				SET_VFLG(0);
-				SET_CFLG(0);
-				m68k_setpc(target);
+				emulated_ticks+=b.n-1;
+				goto block_done;
 			}
-			emulated_ticks+=b.n-1;
-			goto block_done;
 		}
 	}
 #endif
-	if (mode != a64leaf::Off && a64leaf::M68K::index(cft_map(opcode)) >= 0) {
-		static thread_local a64leaf::M68K jit;
-		const uint32 op = cft_map(opcode);
-		uint32 value;
-		if (jit.run(op, regs.regs, value)) {
-			unsigned d = jit.dst(op);
-			if (jit.index(op)>=259) ++leaf_extended;
-			++leaf_ops;
-			if (mode == a64leaf::Verify) {
-				const unsigned x = GET_XFLG();
-				(*cpufunctbl[opcode])(opcode);
-				if (m68k_dreg(regs,d)!=value || m68k_getpc()!=pc+2 ||
-					GET_NFLG()!=(value>>31) || GET_ZFLG()!=(value==0) ||
-					GET_VFLG() || GET_CFLG() || GET_XFLG()!=x) {
-					++leaf_errors;
-					mode = a64leaf::Off;
-				}
-			} else {
-				m68k_dreg(regs,d) = value;
-				SET_NFLG(value>>31);
-				SET_ZFLG(value==0);
-				SET_VFLG(0);
-				SET_CFLG(0);
-				m68k_incpc(2);
-			}
-		} else (*cpufunctbl[opcode])(opcode);
-	} else
 #endif
-		(*cpufunctbl[opcode])(opcode);
+	(*cpufunctbl[opcode])(opcode);
 block_done:
 	cpu_check_ticks();
 	regs.fault_pc = m68k_getpc();
