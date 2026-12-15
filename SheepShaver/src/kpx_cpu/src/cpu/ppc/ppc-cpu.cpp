@@ -36,6 +36,10 @@ static bool retry_via_enabled()
 }
 #endif
 #include "arm64_leaf.h"
+#ifdef MACEMU_COUNT_GUEST
+// Single emulation thread. Read externally at sample boundaries.
+unsigned long guest_executed;
+#endif
 #ifdef MACEMU_PROFILE_OPS
 // Snapshot deltas only during gameplay. PPC keys are primary and extended
 // opcodes, 68K keys are the original instruction word.
@@ -742,6 +746,9 @@ void powerpc_cpu::execute(uint32 entry)
 			// Execute all cached blocks
 		  pdi_execute:
 			for (;;) {
+#ifdef MACEMU_COUNT_GUEST
+				guest_executed+=bi->size;
+#endif
 #ifdef MACEMU_PROFILE_OPS
 				if (!is_logging()) {
 					for (unsigned i=0; i<bi->size; ++i) {

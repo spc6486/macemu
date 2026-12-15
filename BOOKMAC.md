@@ -186,55 +186,77 @@ loop. Compare CPU-intensive software separately before wider use. A new
 binary needs independent symbol verification before it can be added to
 Emulator Manager's production telemetry profiles.
 
-### Experimental Linux AArch64 register translation
+### Experimental Linux AArch64 blocks
 
-Use a fresh build and disposable disks. The default is the existing
-interpreter. The switch is independent of the polling experiment and of
-the historical dyngen or UAE compiler options. No additional build
-dependency is required on little-endian Linux AArch64.
+Build in a fresh tree using the Linux instructions above, omitting
+BOOKMAC_TIMING_RELEASE, USE_JIT and the legacy compiler switches. Use a
+disposable guest. On little-endian Linux ARM64, set MACEMU_TICK_WAIT=1
+and MACEMU_RETRY_VIA=1 to match the timing experiments. The switches
+below default to off. Testing these builds does not require changing the
+installed emulator or production monitoring profiles.
 
-* With `MACEMU_ARM64_LEAF=verify`, generated code computes a shadow result.
-  The interpreter still commits guest state. A mismatch increments
-  `leaf_errors` and disables translation for the CPU thread.
-* With `MACEMU_ARM64_LEAF=1`, eligible instructions commit native results.
-  Other values disable the experiment. `leaf_ops` counts guest operations
-  completed through the emitter in either enabled mode. Check for an
-  increasing count in a verification run before drawing conclusions.
-  The mismatch counter is meaningful in verification mode only.
+* MACEMU_ARM64_LEAF=verify runs native code on a register copy and commits
+  interpreter results. Inspect block_ops, block_loads and block_errors
+  using symbols and process memory. Errors disable translation on that
+  thread. Confirm that operations and loads advance during gameplay.
+* MACEMU_ARM64_LEAF=1 commits native results. This mode cannot report
+  semantic mismatches. Leave the switch unset for interpreter comparisons.
+* MACEMU_MERGE_SPANS=1 batches adjacent changed spans on the same row.
+  It preserves the 64-pixel damage grid, clean spans and pitch padding.
+* MACEMU_POLL_BACKOFF=1 increases the existing 500 microsecond maximum
+  wait to 750 microseconds on closely repeated recognized polls following
+  a timeout. The interruptible condition variable, existing recognition
+  checks and SheepShaver deadline gate still apply. There is no FPS cap.
 
-The shared arm64_leaf.h emitter uses page-size-aware anonymous storage.
-Only the emulation thread owns each page. Writes occur with execution
-disabled and the instruction cache is synchronized before execution.
-Publication failure leaves the affected slot on its interpreter path.
-No generated function accesses guest memory, calls helpers or branches
-into another generated block.
+The code generator allocates per-thread pages, synchronizes the instruction
+cache and enforces separate writable and executable phases. A failed page
+falls back to the interpreter. Each of 256 slots can publish a sequence
+after 32 probes. These probes can include collisions. Check all words on
+reuse and retire a stale slot after 8192 consecutive conflicts. W3 through
+W14 hold cached guest registers. Spill dirty values before returning.
+There are no helper calls, chained native pages or direct guest stores.
 
-SheepShaver translates up to eight leading register instructions from ADDI,
-ADDIS, ORI, ORIS, XORI, XORIS, ADD, SUBF, AND, ANDC, OR, XOR and RLWINM
-without record or overflow updates after 32 observations. Decoded opcode sequences are
-checked on reuse. The final instruction, all remaining instructions and
-the block interrupt checks remain in the interpreter. Active tracing and
-instrumented blocks bypass translation. Each thread has up to 256 code
-pages. Separately, range invalidation now checks the whole active list
-for byte overlap, including interior edits and partial final instructions.
-This favors cache correctness at the potential cost of more scanning.
+Basilisk II enters on TST. A block must end in a short even, nonzero
+BEQ or BNE within five words, with flags defined by the preceding
+operation. Supported intervening operations include MOVEQ, register
+MOVE.B and MOVE.L, SWAP and ROL.L by eight. The emitter returns NZ
+and the selected displacement. X is preserved and V and C clear.
+Reject pending special handling, trace, tick wrap and out-of-RAM fetches.
+The ordinary interpreter handles all other sequences.
 
-Basilisk II uses a lazily generated page of integer functions for MOVEQ,
-SWAP, EXT.L, NOT.L, CLR.L, MOVE.L, AND.L, OR.L and EOR.L on data
-registers. `leaf_extended` counts newly supported operations in both
-emulators, including operations checked in verification mode. Each opcode is fetched normally.
-Guest flags, unchanged X, PC updates, tick checks and exception handling
-remain in the CPU loop. Full MMU, debugger and flight recorder builds
-retain the original dispatch. Both experiments cover a small instruction
-subset. They are unsuitable for inferring full translator performance.
+SheepShaver enters on LWZ or LBZX and may include ADDI, ADDIS, ORI,
+ORIS, ADD, MULLW and OR without overflow or record updates. Translate
+up to four operations and optionally consume B or BL, including absolute
+targets and link updates. Remaining operations use the decoded interpreter.
+Block interrupt handling is unchanged. Skip logging and non-linear blocks.
 
-The Linux test runners include opcode selection, arithmetic, changed
-guest bytes at a reused PC, and publication fallback. The SheepShaver
-runner also checks cache invalidation across hash boundaries. For games,
-use Doom II's moving attract demo and Duke Nukem 3D's Options → Play
-Recording → Duke Files → Demo 1. Confirm in-game motion from multiple
-captures. Exclude logos, menus, dialogs and stationary views from
-performance reports. Keep display, thermal and guest settings comparable.
+At most one data access per block is permitted. Validate the full aligned
+word against ordinary RAM, excluding its first 4 KiB. For LBZX validate
+the containing word and read one byte. Reject misaligned longwords.
+The 68K base is an unmodified address register. PPC loads come first.
+Shared memory can change between native and verification reads. Treat
+any mismatch as a failed check. This subset is experimental and does
+not cover arbitrary basic blocks, MMIO, stores, floating point or vector
+operations. The older single-operation generators remain test fixtures.
+
+For profiling only, add -DMACEMU_PROFILE_OPS to CXX in fresh interpreter
+builds. Snapshot guest_hist and guest_pairs as 65536 unsigned 64-bit
+counters each, before and after gameplay. The 68K histogram uses the
+opcode word. PPC uses primary opcode shifted left ten bits with XO for
+groups 19 and 31. Pair indices use the previous and current 68K high
+bytes or PPC primary opcodes. Memory counts inferred from opcodes are
+partial and do not measure address locality. For matched throughput runs
+use -DMACEMU_COUNT_GUEST alone. Delta guest_executed over wall or process
+CPU time counts 68K dispatches including translated instructions and PPC
+decoded block sizes. The counter introduces overhead. Keep it out of
+production comparisons and never equate it to completed frames.
+
+Run both tests/bookmac/run.sh scripts after building. Exercise Doom II
+attract mode and Duke Nukem 3D's Options → Play Recording → Duke Files →
+Demo 1. Check multiple captures for motion, repeat in reverse order with
+cooldowns, compare frame intervals, check HDMI samples and underruns,
+and verify clean quit. Exclude stationary or throttled samples from
+speed conclusions and record any failures separately.
 
 ### Experimental SheepShaver VIA retry
 

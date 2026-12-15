@@ -37,6 +37,10 @@
 #include "cpu_emulation.h"
 #include "tick_wait.h"
 #include "arm64_leaf.h"
+#ifdef MACEMU_COUNT_GUEST
+// Single emulation thread. Read externally at sample boundaries.
+unsigned long guest_executed;
+#endif
 #ifdef MACEMU_PROFILE_OPS
 // Snapshot deltas only during gameplay. PPC keys are primary and extended
 // opcodes, 68K keys are the original instruction word.
@@ -1584,6 +1588,9 @@ void m68k_do_execute (void)
 #endif
 #endif
 	opcode = GET_OPCODE;
+#ifdef MACEMU_COUNT_GUEST
+	++guest_executed;
+#endif
 #ifdef MACEMU_PROFILE_OPS
 	profile_guest(cft_map(opcode), cft_map(opcode)>>8);
 #endif
@@ -1635,6 +1642,9 @@ void m68k_do_execute (void)
 					m68k_setpc(target);
 				}
 				emulated_ticks+=b.n-1;
+#ifdef MACEMU_COUNT_GUEST
+				guest_executed+=b.n-1;
+#endif
 				goto block_done;
 			}
 		}
