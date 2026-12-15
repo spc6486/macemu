@@ -68,6 +68,7 @@
 #include "video.h"
 #include "video_defs.h"
 #include "video_blit.h"
+#include "framebuffer_scan.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 
@@ -2645,37 +2646,15 @@ static void update_display_static_bbox(driver_base *drv)
 
 	// Update the surface from Mac screen
 	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
-	const uint32 bytes_per_pixel = bytes_per_row / VIDEO_MODE_X;
-	const uint32 dst_bytes_per_row = drv->s->pitch;
-	for (uint32 y = 0; y < VIDEO_MODE_Y; y += N_PIXELS) {
-		uint32 h = N_PIXELS;
-		if (h > VIDEO_MODE_Y - y)
-			h = VIDEO_MODE_Y - y;
-		for (uint32 x = 0; x < VIDEO_MODE_X; x += N_PIXELS) {
-			uint32 w = N_PIXELS;
-			if (w > VIDEO_MODE_X - x)
-				w = VIDEO_MODE_X - x;
-			const int xs = w * bytes_per_pixel;
-			const int xb = x * bytes_per_pixel;
-			bool dirty = false;
-			for (uint32 j = y; j < (y + h); j++) {
-				const uint32 yb = j * bytes_per_row;
-				const uint32 dst_yb = j * dst_bytes_per_row;
-				if (memcmp(&the_buffer[yb + xb], &the_buffer_copy[yb + xb], xs) != 0) {
-					memcpy(&the_buffer_copy[yb + xb], &the_buffer[yb + xb], xs);
-					if (blit) Screen_blit((uint8 *)drv->s->pixels + dst_yb + xb, the_buffer + yb + xb, xs);
-					dirty = true;
-				}
-			}
-			if (dirty) {
-				boxes[nr_boxes].x = x;
-				boxes[nr_boxes].y = y;
-				boxes[nr_boxes].w = w;
-				boxes[nr_boxes].h = h;
-				nr_boxes++;
-			}
-		}
-	}
+	const uint32 bytes_per_pixel = mac_depth_of_video_depth(VIDEO_MODE_DEPTH) / 8;
+	uint8 *dirty = (uint8 *)alloca(n_x_boxes);
+	nr_boxes = scan_framebuffer(the_buffer, the_buffer_copy, VIDEO_MODE_X, VIDEO_MODE_Y,
+		bytes_per_row, bytes_per_pixel, boxes, dirty,
+		[&](uint32 row, uint32 offset, uint32 length) {
+			if (blit)
+				Screen_blit((uint8 *)drv->s->pixels + row * drv->s->pitch + offset,
+					the_buffer_copy + row * bytes_per_row + offset, length);
+		});
 
 	// Unlock surface, if required
 	if (SDL_MUSTLOCK(drv->s))

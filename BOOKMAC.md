@@ -111,3 +111,23 @@ assertion or compiler error produces a nonzero exit code.
 The December 2026 BookMac run passed all six guest restarts and shut down
 with exit status zero. Short audio underruns recovered. Long-running
 intermittent playback loss remains a separate investigation.
+
+## SDL2 framebuffer checks
+
+The SDL2 static refresh path shared by the two emulators compares the
+visible bytes of each row first. For changed rows it compares individual
+64-pixel spans in memory order, accumulating the existing 64×64 damage
+rectangles. The scanner leaves the event pump, refresh schedule, palette
+changes and guest CPU timing alone. Both test runners exercise the shared
+scanner. A standalone check from the repository root requires no ROM or SDL.
+
+```sh
+c++ -O2 -std=c++11 BasiliskII/tests/bookmac/framebuffer.cpp -o /tmp/framebuffer-test
+/tmp/framebuffer-test
+```
+
+Compare renders at 8, 16 and 32 bits, especially changes at the last
+pixel of a row. In a live test measure CPU time by thread, guest ticks,
+presentation intervals and audio at the playback monitor. Check that the
+Finder display returns after a guest depth switch. Match brightness and
+record thermal throttling before comparing input power.
