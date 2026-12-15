@@ -12,6 +12,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 if [[ $(uname -m) == aarch64 ]]; then
     "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/arm64_leaf.cpp" -o "$tmp/leaf"
     timeout 20s "$tmp/leaf"
+    "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/blocks.cpp" -o "$tmp/blocks"
+    timeout 20s "$tmp/blocks"
 fi
 read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -DDIRECT_ADDRESSING -DUPDATE_UAE -DFPU_MPFR

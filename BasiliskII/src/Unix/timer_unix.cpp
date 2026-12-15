@@ -392,7 +392,13 @@ void tick_wait_once()
 	struct timespec limit;
 	if (clock_gettime(CLOCK_MONOTONIC, &limit) != 0)
 		return;
-	limit.tv_nsec += 500000;
+	// Only lengthen an already recognized poll after an uninterrupted
+	// timeout. A signal or gap immediately restores the original window.
+	static const bool backoff = getenv("MACEMU_POLL_BACKOFF") &&
+		!strcmp(getenv("MACEMU_POLL_BACKOFF"),"1");
+	static thread_local uint64_t last_timeout;
+	const uint64_t now=uint64_t(limit.tv_sec)*1000000000+limit.tv_nsec;
+	limit.tv_nsec += backoff && last_timeout && now-last_timeout<1500000 ? 750000 : 500000;
 	if (limit.tv_nsec >= 1000000000) {
 		limit.tv_nsec -= 1000000000;
 		++limit.tv_sec;
@@ -400,7 +406,8 @@ void tick_wait_once()
 	if (pthread_mutex_trylock(&idle_lock) != 0)
 		return;
 	++tick_wait_count;
-	pthread_cond_clockwait(&idle_cond, &idle_lock, CLOCK_MONOTONIC, &limit);
+	const int rc=pthread_cond_clockwait(&idle_cond, &idle_lock, CLOCK_MONOTONIC, &limit);
+	last_timeout=rc==ETIMEDOUT ? now : 0;
 	pthread_mutex_unlock(&idle_lock);
 #endif
 }

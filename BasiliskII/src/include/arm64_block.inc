@@ -53,6 +53,11 @@ struct MBlock {
     unsigned n=0, hits=0;
     uint16_t words[limit]={};
     Page page;
+    unsigned misses=0;
+    bool miss() {
+        if (++misses==8192) { n=hits=misses=0; }
+        return false;
+    }
     int base=-1;
     static bool memory(unsigned op) {
         return (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
@@ -100,11 +105,12 @@ struct MBlock {
         return page.seal(w.p);
     }
     // Recheck the exact guest bytes, including branch displacement. Never
-    // recycle executable pages on collisions or churn on self-modifying code.
+    // run stale code. Retire a cold mapping after sustained conflicts.
     template<class Fetch>
     bool ready(Fetch read) {
         if (n) {
-            for (unsigned i=0;i<n;i++) if (read(i)!=words[i]) return false;
+            for (unsigned i=0;i<n;i++) if (read(i)!=words[i]) return miss();
+            misses=0;
             return !page.failed;
         }
         if (++hits<32 || page.failed) return false;
@@ -138,6 +144,11 @@ struct PBlock {
     unsigned n=0, hits=0;
     bool branch=false;
     Page page;
+    unsigned misses=0;
+    bool miss() {
+        if (++misses==8192) { n=hits=misses=0; branch=false; }
+        return false;
+    }
     static bool indexed(Word op) { return op>>26==31 && (op&2047)==174; }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
     bool compile() {
@@ -170,8 +181,9 @@ struct PBlock {
     bool ready(const Decoded *di,unsigned size) {
         if (!size || page.failed) return false;
         if (n) {
-            if (size<n || (branch && size!=n)) return false;
-            for (unsigned i=0;i<n;i++) if (ops[i]!=di[i].opcode) return false;
+            if (branch ? size!=n : size<=n) return miss();
+            for (unsigned i=0;i<n;i++) if (ops[i]!=di[i].opcode) return miss();
+            misses=0;
             return true;
         }
         if (++hits<32) return false;

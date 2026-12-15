@@ -2648,13 +2648,15 @@ static void update_display_static_bbox(driver_base *drv)
 	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
 	const uint32 bytes_per_pixel = mac_depth_of_video_depth(VIDEO_MODE_DEPTH) / 8;
 	uint8 *dirty = (uint8 *)alloca(n_x_boxes);
+	static const bool merge = getenv("MACEMU_MERGE_SPANS") &&
+		!strcmp(getenv("MACEMU_MERGE_SPANS"),"1");
 	nr_boxes = scan_framebuffer(the_buffer, the_buffer_copy, VIDEO_MODE_X, VIDEO_MODE_Y,
 		bytes_per_row, bytes_per_pixel, boxes, dirty,
 		[&](uint32 row, uint32 offset, uint32 length) {
 			if (blit)
 				Screen_blit((uint8 *)drv->s->pixels + row * drv->s->pitch + offset,
 					the_buffer_copy + row * bytes_per_row + offset, length);
-		});
+		}, merge);
 
 	// Unlock surface, if required
 	if (SDL_MUSTLOCK(drv->s))

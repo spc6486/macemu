@@ -7,6 +7,7 @@ struct Box { unsigned x,y,w,h; };
 
 int main()
 {
+	for (bool merge : {false,true})
 	for (unsigned bpp : {1,2,4}) for (unsigned w : {1,63,64,65,137,640})
 	for (unsigned h : {1,64,70,480}) for (unsigned padding : {0,7}) {
 		unsigned pitch = w*bpp + padding, cols = (w+63)/64;
@@ -34,7 +35,7 @@ int main()
 						assert(src[p] == copy[p]);
 						converted[p]++;
 					}
-				});
+				}, merge);
 			assert(converted == expected);
 			for (unsigned i = 0; i < copy.size(); ++i)
 				assert(copy[i] == (i%pitch < w*bpp ? src[i] : before[i]));

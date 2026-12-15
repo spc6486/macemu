@@ -8,7 +8,7 @@
 template<class Rect, class Convert>
 static unsigned scan_framebuffer(const unsigned char *src, unsigned char *shadow,
 	unsigned width, unsigned height, unsigned pitch, unsigned bpp,
-	Rect *boxes, unsigned char *dirty, Convert convert)
+	Rect *boxes, unsigned char *dirty, Convert convert, bool merge=false)
 {
 	const unsigned columns = (width + 63) / 64;
 	const unsigned visible = width * bpp;
@@ -24,11 +24,20 @@ static unsigned scan_framebuffer(const unsigned char *src, unsigned char *shadow
 			for (unsigned col = 0; col < columns; ++col) {
 				const unsigned x = col * 64 * bpp;
 				const unsigned len = visible - x < 64 * bpp ? visible - x : 64 * bpp;
-				if (std::memcmp(row + x, copy + x, len)) {
-					std::memcpy(copy + x, row + x, len);
-					convert(j, x, len);
-					dirty[col] = 1;
+				if (!std::memcmp(row+x, copy+x, len)) continue;
+				dirty[col] = 1;
+				unsigned span = len;
+				// Batch adjacent changed spans without touching padding or
+				// converting clean pixels. Damage rectangles remain identical.
+				while (merge && col+1 < columns) {
+					const unsigned next = x+span;
+					const unsigned step = visible-next < 64*bpp ? visible-next : 64*bpp;
+					if (!std::memcmp(row+next,copy+next,step)) break;
+					dirty[++col] = 1;
+					span += step;
 				}
+				std::memcpy(copy+x,row+x,span);
+				convert(j,x,span);
 			}
 		}
 		for (unsigned col = 0; col < columns; ++col) {
