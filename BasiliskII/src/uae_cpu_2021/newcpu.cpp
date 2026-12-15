@@ -1600,14 +1600,17 @@ void m68k_do_execute (void)
 		static thread_local a64leaf::MBlock blocks[256];
 		auto &b = blocks[((pc>>1)^(pc>>10))&255];
 		auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
-		if (b.ready(fetch)) {
+		const uint8 *data=nullptr;
+		if (b.ready(fetch) && (b.base<0 ||
+			(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs[b.base])))) {
+			if (data) ++block_loads;
 			uint32 shadow[16], nz;
 			uint32 *file=regs.regs;
 			if (mode==a64leaf::Verify) {
 				memcpy(shadow,file,sizeof(shadow));
 				file=shadow;
 			}
-			const uint32 target=pc+b.run(file,nullptr,nz);
+			const uint32 target=pc+b.run(file,data,nz);
 			block_ops+=b.n;
 			if (mode==a64leaf::Verify) {
 				const unsigned x=GET_XFLG();

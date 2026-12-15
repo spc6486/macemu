@@ -23,6 +23,17 @@ int main() {
         ops[1]=0x4e75;
         assert(!b.ready(fetch));
     }
+    alignas(4) uint8_t ram[4100]={};
+    ram[4096]=0x80; ram[4099]=1;
+    for (Word offset: {0u,4092u,4097u,4100u,0xfffffffcu})
+        assert(!ram_word(ram,0,sizeof ram,offset));
+    auto addr=ram_word(ram,0x10000,sizeof ram,0x11000);
+    assert(addr==ram+4096);
+    MBlock load;
+    unsigned seq[]={0x2011,0x2200,0x4841,0x4a81,0x6604};
+    for (int i=0;i<32;i++) load.ready([&](unsigned j){return seq[j];});
+    assert(load.base==9 && load.run(f,addr,nz)==14);
+    assert(f[0]==0x80000001 && f[1]==0x18000 && nz==f[1]);
     puts("68K block tests passed");
 }
 #endif
