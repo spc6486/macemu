@@ -143,6 +143,7 @@ struct PPC {
 
 // One lazy page of opcode-specific register leaves. Always fetch the guest word
 // first. Rewritten guest code therefore selects a different operation immediately.
+#include "arm64_block.inc"
 struct M68K {
     Page page;
     static int index(Word op) {
