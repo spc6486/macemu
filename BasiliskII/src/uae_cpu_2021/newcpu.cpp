@@ -37,6 +37,18 @@
 #include "cpu_emulation.h"
 #include "tick_wait.h"
 #include "arm64_leaf.h"
+#ifdef MACEMU_PROFILE_OPS
+// Snapshot deltas only during gameplay. PPC keys are primary and extended
+// opcodes, 68K keys are the original instruction word.
+unsigned long guest_hist[65536], guest_pairs[65536];
+static void profile_guest(unsigned key, unsigned family)
+{
+	static unsigned last;
+	++guest_hist[key];
+	++guest_pairs[(last << 8) | family];
+	last = family;
+}
+#endif
 #ifdef MACEMU_ARM64_LEAF
 unsigned long leaf_ops, leaf_errors, leaf_extended;
 #endif
@@ -1571,6 +1583,9 @@ void m68k_do_execute (void)
 #endif
 #endif
 	opcode = GET_OPCODE;
+#ifdef MACEMU_PROFILE_OPS
+	profile_guest(cft_map(opcode), cft_map(opcode)>>8);
+#endif
 #ifdef FLIGHT_RECORDER
 	m68k_record_step(m68k_getpc(), cft_map(opcode));
 #endif

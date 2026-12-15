@@ -36,6 +36,18 @@ static bool retry_via_enabled()
 }
 #endif
 #include "arm64_leaf.h"
+#ifdef MACEMU_PROFILE_OPS
+// Snapshot deltas only during gameplay. PPC keys are primary and extended
+// opcodes, 68K keys are the original instruction word.
+unsigned long guest_hist[65536], guest_pairs[65536];
+static void profile_guest(unsigned key, unsigned family)
+{
+	static unsigned last;
+	++guest_hist[key];
+	++guest_pairs[(last << 8) | family];
+	last = family;
+}
+#endif
 #ifdef MACEMU_ARM64_LEAF
 unsigned long leaf_ops, leaf_errors, leaf_extended;
 #endif
@@ -727,6 +739,14 @@ void powerpc_cpu::execute(uint32 entry)
 			// Execute all cached blocks
 		  pdi_execute:
 			for (;;) {
+#ifdef MACEMU_PROFILE_OPS
+				if (!is_logging()) {
+					for (unsigned i=0; i<bi->size; ++i) {
+						uint32 op=bi->di[i].opcode, k=op>>26;
+						profile_guest((k<<10) | ((k==31 || k==19) ? (op>>1)&1023 : 0), k);
+					}
+				}
+#endif
 				unsigned prefix = 0;
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
