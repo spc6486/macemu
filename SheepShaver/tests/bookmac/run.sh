@@ -32,3 +32,6 @@ flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
     -Wl,--wrap=read,--wrap=write -o "$tmp/serial" -lutil
 SDL_AUDIODRIVER=dummy timeout -k 2s 20s "$tmp/audio"
 timeout -k 2s 20s "$tmp/serial"
+
+"${CXX:-g++}" -std=c++11 -O2 "$here/twi.cpp" -o "$tmp/twi"
+"$tmp/twi"

@@ -32,6 +32,7 @@
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-execute.hpp"
+#include "twi.hpp"
 
 #ifndef SHEEPSHAVER
 #include "basic-kernel.hpp"
@@ -56,6 +57,18 @@
 
 void powerpc_cpu::execute_illegal(uint32 opcode)
 {
+#ifdef SHEEPSHAVER
+    if (opcode>>26==3 && !twi_taken(opcode,gpr((opcode>>16)&31))) {
+        increment_pc(4);
+        return;
+    }
+    // Preserve the configured policy for unsupported taken traps. Capture
+    // the first fault before a later invalid branch destroys its context.
+    static thread_local unsigned reports;
+    if (reports++<8)
+        fprintf(stderr,"PPC fault pc=%08x op=%08x lr=%08x ctr=%08x cr=%08x r1=%08x r3=%08x r25=%08x\n",
+                pc(),opcode,lr(),ctr(),cr().get(),gpr(1),gpr(3),gpr(25));
+#endif
 	fprintf(stderr, "Illegal instruction at %08x, opcode = %08x\n", pc(), opcode);
 
 #ifdef SHEEPSHAVER
