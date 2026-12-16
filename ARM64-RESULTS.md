@@ -1,0 +1,118 @@
+# BookMac ARM64 review · 15 December 2026
+
+**Keep the production emulators.** The experimental path passed the
+selected correctness checks. It did not deliver a repeatable throughput
+or energy advantage. The results below apply to source f37594e7 on
+arm64-jit. See [build and test controls](BOOKMAC.md#experimental-linux-aarch64-blocks).
+
+## 1. Gameplay profiles
+
+Captured moving Doom II attract mode and Duke Nukem 3D Demo 1 on
+temporary System 7.5.5 copies. Inspected first, middle and late frames.
+Doom's 68K MOVE.B D4,D2 accounted for 5.5% and ROL.L #8,D2 for 4.1%.
+TST followed by BEQ or BNE was a common candidate for a whole block.
+Duke included frequent indexed moves and DBRA. Memory-source MOVE
+accounted for 16.6% and 23.3% respectively. PPC LWZ was 21.7% and 7.1%,
+with LBZX at 4.8% and 9.0%. These are opcode-derived lower bounds on
+data traffic. The instrumented SheepShaver Doom sample reached the heat
+cutoff in two seconds. Use these profiles for targeting only.
+
+## 2. Basilisk II translation
+
+Bounded TST-led blocks include their short conditional exit. The first
+experiment also used individual native leaves. Duke's presentation rate
+fell to 31.33/s. Isolation runs showed 52.32/s with experiments off,
+50.93/s with pacing and graphics, and 33.14/s with translation alone.
+Removing leaf dispatch and narrowing entry recovered most of the loss.
+The limited decoder cannot translate general 68K code.
+
+## 3. RAM and registers
+
+Dirty guest registers stay in ARM64 registers until exit. Only checked
+ordinary RAM reads reach native code. Tests cover low memory, alignment,
+the last valid word, big-endian order, stale code and register dependencies.
+Final Basilisk II verification through the interpreter checked 2,164,792
+guest operations in Doom and 662,162 in Duke. These included 13,768 and
+38 guarded loads. No mismatches were reported. Coverage in Duke remains
+particularly small. Indexed addressing, general stores and MMIO remain
+on the interpreter.
+
+## 4. SheepShaver
+
+Short native calls often accomplished just one load. Grouping consecutive
+LWZ instructions reduced overhead. The final verification runs checked
+436,317 operations including 431,470 loads in Doom, and 75,614 operations
+including 74,711 loads in Duke. No mismatches were reported. Tests include
+a dependent base, an invalid second word, branch and link updates, and
+100,000 randomized arithmetic cases. The limited subset leaves most
+execution in the interpreter.
+
+## 5. Pacing and graphics
+
+Glider PRO used the earlier experimental build with translation off. In
+one 10-second pair per emulator, timed waits fell from 16,741 to 11,847
+on Basilisk II and 10,388 to 7,597 on SheepShaver. Presentation rates
+stayed within 0.2/s of 30. Process CPU fell from 10.59% to 10.39% and
+43.15% to 41.76% respectively. Power fell about 0.08 W in each pair.
+These small changes need longer independent tests. Doom and Duke did
+not trigger the recognized poll wait in the comparison runs.
+
+Three 1,500-iteration trials at 640×480 with one byte per pixel showed
+median dense scan and copy time dropping from 74.24 to 55.88 µs when
+batching adjacent spans. A single changed tile per row rose from 30.82
+to 33.81 µs. The microbenchmark uses a copy callback, which excludes
+GPU presentation and palette conversion. Both switches remain opt-in.
+
+## 6. Production comparison
+
+Each cell gives production → candidate. Two successful cooled runs per
+cell, about 7 seconds for Doom and 5 for Duke. Timing enabled in both,
+candidate includes translation, batching and backoff. AC power, unchanged
+PWM, disconnected VNC client and isolated guest disks. CPU uses one core
+as 100%. Watts measure board output power as reported by Battery Monitor.
+Temperature is the average SoC reading. SDL presentations include redraws
+and cannot establish game FPS. The full-upload sampling probe missed
+partial updates and was discarded.
+
+| Guest and game | SDL presents/s | Process CPU % | W | °C | Mean p95 gap ms |
+|---|---:|---:|---:|---:|---:|
+| Basilisk II Doom II | 37.82 → 38.16 | 89.69 → 87.96 | 9.71 → 9.78 | 79.34 → 78.95 | 50.09 → 50.06 |
+| Basilisk II Duke 3D | 52.10 → 50.08 | 100.21 → 100.65 | 10.53 → 10.01 | 78.42 → 79.19 | 33.27 → 33.31 |
+| SheepShaver Doom II | 34.11 → 33.67 | 89.34 → 87.90 | 9.97 → 9.62 | 79.50 → 79.22 | 66.01 → 66.46 |
+| SheepShaver Duke 3D | 55.02 → 56.05 | 100.76 → 100.75 | 9.92 → 10.39 | 78.91 → 79.13 | 33.22 → 26.52 |
+
+Separate counter builds measured millions of guest instructions per
+process CPU second with translation off → on. One pair each, graphics
+and pacing experiments off. Basilisk II measured 92.80 → 92.13 in Doom
+and 90.23 → 90.11 in Duke on the focused 68K implementation before
+the PPC grouping change. SheepShaver measured 124.97 → 122.24 and
+132.14 → 132.29 with grouping. Counters add overhead and include busy
+loops. A fixed-work guest timedemo would be a stronger speed test.
+Production comparisons preceded the last revision, so thermal variation
+and ordering remain possible confounders. No sustained power claim follows.
+
+### Audio and stability
+
+All 16 selected throughput samples and four final shadow checks recorded
+nonzero HDMI samples and zero underruns. Both regression suites passed
+audio reset, shutdown, reopen, blocked serial I/O and timing checks.
+No physical listening test or extended stability qualification was done.
+
+Two failed SheepShaver runs are important independent of averages.
+
+* The installed binary stalled visually in Doom. Ticks went from 5,715
+  to 6,508 and callbacks advanced while the screen stayed fixed and
+  quit failed. The monitor reported no issue. One stack sampled the
+  guest CPU executing arithmetic. This does not establish a deadlock.
+* A counter build with translation off stalled in Duke. A three-second
+  follow-up showed zero guest ticks, zero presentations and 24 underruns
+  while guest instruction counts advanced. The sampled CPU was in a guest
+  load. No causal link to audio or to the first freeze is established.
+
+Both required stopping the isolated process. Excluded stalled and
+thermally limited samples were retained separately. Repeat runs completed.
+Before a merge, prioritize tracing guest PC, interrupt state, render
+progress and audio together on a stall. For speed, target longer decoded
+blocks with one cheap dispatch and keep the present guards. Require a
+fixed-work improvement, repeated cool runs and longer audio, serial,
+restart and self-modifying-code checks before enabling native execution.
