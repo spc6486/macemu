@@ -37,6 +37,9 @@
 #include "cpu_emulation.h"
 #include "tick_wait.h"
 #include "arm64_leaf.h"
+#ifdef MACEMU_FIXED_WORK
+#include "fixed_work.h"
+#endif
 #ifdef MACEMU_COUNT_GUEST
 // Single emulation thread. Read externally at sample boundaries.
 unsigned long guest_executed;
@@ -1561,6 +1564,18 @@ void m68k_do_execute (void)
 {
     uae_u32 pc;
     uae_u32 opcode;
+#ifdef MACEMU_FIXED_WORK
+    FixedWork bench(RAMBaseHost,RAMBaseMac,RAMSize);
+    // move.l -4(a0,d2.l),d0 / add.l d0,d1 / eor.l d2,d1 /
+    // swap d1 twice / tst.l d0 / bne.s start
+    const uint16 loop[]={0x2030,0x28fc,0xd280,0xb581,0x4841,0x4841,0x4a80,0x66f0};
+    for (unsigned i=0;i<8;i++) WriteMacInt16(bench.start_pc+2*i,loop[i]);
+    regs.regs[8]=RAMBaseMac+8192;
+    regs.regs[1]=0;
+    regs.regs[2]=4;
+    m68k_setpc(bench.start_pc);
+    regs.t0=regs.t1=0;
+#endif
     for (;;) {
 	regs.fault_pc = pc = m68k_getpc();
 #ifdef FULL_HISTORY
@@ -1599,20 +1614,20 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	// Only probe TST-led blocks. Per-opcode leaf dispatch dominated
+	// Probe TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
 	// Duke's inner loop even when it did not find a native operation.
-	if ((cft_map(opcode)>>8)==0x4a) {
+	if ((cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
-			emulated_ticks < 65531 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
-			RAMSize >= 10 && pc-RAMBaseMac <= RAMSize-10) {
+			emulated_ticks < 65526 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
+			RAMSize >= 20 && pc-RAMBaseMac <= RAMSize-20) {
 			static thread_local a64leaf::MBlock blocks[256];
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
 			if (b.ready(fetch) && (b.base<0 ||
-				(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs[b.base])))) {
+				(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,b.address(regs.regs))))) {
 				if (data) ++block_loads;
 				uint32 shadow[16], nz;
 				uint32 *file=regs.regs;
@@ -1620,13 +1635,14 @@ void m68k_do_execute (void)
 					memcpy(shadow,file,sizeof(shadow));
 					file=shadow;
 				}
-				const uint32 target=pc+b.run(file,data,nz);
-				block_ops+=b.n;
+				uint32 x=GET_XFLG();
+				const uint32 target=pc+b.run(file,data,nz,&x);
+				block_ops+=b.count();
 				if (mode==a64leaf::Verify) {
-					const unsigned x=GET_XFLG();
 					for (unsigned i=0;i<b.n;i++) {
 						unsigned raw=cft_map(b.words[i]);
 						(*cpufunctbl[raw])(raw);
+						if (!i && b.extended) ++i;
 					}
 					if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
 						GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
@@ -1635,15 +1651,16 @@ void m68k_do_execute (void)
 						mode=a64leaf::Off;
 					}
 				} else {
+					SET_XFLG(x);
 					SET_NFLG(nz>>31);
 					SET_ZFLG(!nz);
 					SET_VFLG(0);
 					SET_CFLG(0);
 					m68k_setpc(target);
 				}
-				emulated_ticks+=b.n-1;
+				emulated_ticks+=b.count()-1;
 #ifdef MACEMU_COUNT_GUEST
-				guest_executed+=b.n-1;
+				guest_executed+=b.count()-1;
 #endif
 				goto block_done;
 			}
@@ -1653,6 +1670,14 @@ void m68k_do_execute (void)
 #endif
 	(*cpufunctbl[opcode])(opcode);
 block_done:
+#ifdef MACEMU_FIXED_WORK
+	if (m68k_getpc()==bench.start_pc)
+		bench.step(m68k_getpc(),regs.regs[1],block_ops,block_errors);
+	else if (m68k_getpc()-bench.start_pc>14) _Exit(4);
+	regs.spcflags=0;
+	emulated_ticks=0;
+	continue;
+#endif
 	cpu_check_ticks();
 	regs.fault_pc = m68k_getpc();
 

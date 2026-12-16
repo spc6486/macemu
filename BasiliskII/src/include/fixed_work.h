@@ -1,0 +1,60 @@
+// Test builds only. Never boot these binaries with a disk attached.
+#pragma once
+#include "prefs.h"
+#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef MACEMU_ARM64_LEAF
+#error "fixed work requires the experimental ARM64 interpreter"
+#endif
+struct FixedWork {
+    static constexpr unsigned rounds=2000000, warm=50000;
+    static constexpr uint32_t input=0x13579bdf;
+    unsigned completed=0;
+    uint32_t start_pc;
+    unsigned long baseline=0;
+    uint64_t wall=0,cpu=0;
+    static uint64_t ns(clockid_t id) {
+        timespec t;
+        if (clock_gettime(id,&t)) _Exit(3);
+        return uint64_t(t.tv_sec)*1000000000+t.tv_nsec;
+    }
+    FixedWork(uint8_t *host,uint32_t base,uint32_t size):start_pc(base+65536) {
+        const char *floppy=PrefsFindString("floppy");
+        if (PrefsFindString("disk") || (floppy && strcmp(floppy,"/dev/null")) ||
+            PrefsFindString("floppy",1) ||
+            PrefsFindString("cdrom") || !host || size<131072 ||
+            !getenv("MACEMU_BENCH_EMPTY")) {
+            fprintf(stderr,"Fixed work refused: disk=%d floppy=%d cd=%d ram=%u enabled=%d\n",
+                    !!PrefsFindString("disk"),!!PrefsFindString("floppy"),
+                    !!PrefsFindString("cdrom"),size,!!getenv("MACEMU_BENCH_EMPTY"));
+            _Exit(2);
+        }
+        uint32_t be=__builtin_bswap32(input);
+        memcpy(host+8192,&be,4);
+    }
+    void step(uint32_t pc,uint32_t value,unsigned long native,unsigned long errors) {
+        if (pc!=start_pc || errors) _Exit(4);
+        if (++completed==warm) {
+            baseline=native;
+            cpu=ns(CLOCK_THREAD_CPUTIME_ID);
+            wall=ns(CLOCK_MONOTONIC);
+        }
+        if (completed!=rounds+warm) return;
+        wall=ns(CLOCK_MONOTONIC)-wall;
+        cpu=ns(CLOCK_THREAD_CPUTIME_ID)-cpu;
+        uint32_t ref=0;
+        for (unsigned i=0;i<completed;i++) {
+#ifdef SHEEPSHAVER
+            ref=((ref+input)^4u)*3u+1;
+#else
+            ref=(ref+input)^4u;
+#endif
+        }
+        fprintf(stderr,"FIXED rounds=%u checksum=%08x expected=%08x wall_ns=%llu cpu_ns=%llu native=%lu errors=%lu\n",
+            rounds,value,ref,(unsigned long long)wall,(unsigned long long)cpu,native-baseline,errors);
+        fflush(stderr);
+        _Exit(ref==value?0:5);
+    }
+};

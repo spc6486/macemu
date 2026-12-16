@@ -216,30 +216,52 @@ reuse and retire a stale slot after 8192 consecutive conflicts. W3 through
 W14 hold cached guest registers. Spill dirty values before returning.
 There are no helper calls, chained native pages or direct guest stores.
 
-Basilisk II enters on TST. A block must end in a short even, nonzero
-BEQ or BNE within five words, with flags defined by the preceding
-operation. Supported intervening operations include MOVEQ, register
-MOVE.B and MOVE.L, SWAP and ROL.L by eight. The emitter returns NZ
-and the selected displacement. X is preserved and V and C clear.
-Reject pending special handling, trace, tick wrap and out-of-RAM fetches.
-The ordinary interpreter handles all other sequences.
+Basilisk II probes TST and indexed MOVE.L. Blocks end in a short even
+nonzero BEQ or BNE within ten words. A leading brief indexed access
+may use an unscaled word or long index and signed byte displacement.
+Reject full extensions, memory indirection and scaled indexing. A block
+can contain one checked RAM read. Arithmetic includes register ADD.L,
+SUB.L, AND.L, OR.L and EOR.L. Materialize X from the last addition or
+subtraction. Require the final flag producer to clear V and C, preserving
+X. Other operations include MOVEQ, register MOVE.B and MOVE.L, SWAP
+and ROL.L by eight. Reject pending special handling, tracing, tick wrap
+and out-of-RAM fetches. Count instruction words separately from ticks.
 
-SheepShaver probes pairs of LWZ instructions and requires adjacent
-word offsets with the same unchanged base. It can include ADDI, ADDIS, ORI,
-ORIS, ADD, MULLW and OR without overflow or record updates. Translate
-up to four operations and optionally consume B or BL, including absolute
-targets and link updates. Remaining operations use the decoded interpreter.
-Block interrupt handling is unchanged. Skip logging and non-linear blocks.
+SheepShaver probes adjacent LWZ pairs and leading LBZX or LWZX.
+Translate up to eight operations plus a direct branch, subject to a
+12-register limit. Supported arithmetic includes ADDI, ADDIS, ORI, ORIS,
+ADD, MULLW, SUBF, AND, XOR and OR without overflow or record updates.
+An indexed prefix must cover at least three guest operations. B and BL
+support absolute and relative targets. Skip logging and non-linear blocks.
+Require unchanged bases for consecutive word reads, check both ends of
+the span and exclude misaligned longwords and low memory. LBZX checks
+the containing word. A complete native direct branch back to the same
+block may reuse its RAM pointer for up to 32 iterations only if the base
+and index are invariant. Each pass reloads data and the loop checks for
+pending special handling before every repeat. Verification uses single
+iterations. The native fixed-work runs also check the final checksum.
 
-The 68K path allows one data read via an unchanged address register.
-PPC groups up to four consecutive reads at block entry. Check both
-ends of the span before the first read, reject address wrap, and
-exclude misaligned longwords and the first 4 KiB of RAM. Stop grouping
-as soon as a load writes the address base.
-Shared memory can change between native and verification reads. Treat
-any mismatch as a failed check. This subset is experimental and does
-not cover arbitrary basic blocks, MMIO, stores, floating point or vector
-operations. The older single-operation generators remain test fixtures.
+#### Disk-free guest workload
+
+Create separate fresh Linux ARM64 build trees using the same options
+as the experimental build. Add `-DMACEMU_FIXED_WORK` to the C++ compiler
+command for each, retaining the usual Basilisk II cold reset option.
+Keep these test binaries out of production. They overwrite scratch guest
+RAM and exit immediately after the benchmark. From the repository root
+in a graphical session, use each test binary with its own matching ROM.
+
+```sh
+bash BasiliskII/tests/bookmac/fixed_work.sh /path/to/test-binary /path/to/matching.ROM
+```
+
+The runner creates a temporary home with no guest disk, a null floppy
+and dummy audio. It runs verification first and then five timed samples
+per mode in alternating order. After 50,000 warm-up iterations it measures
+two million iterations of indexed loads, integer math and direct branches
+through the guest dispatchers. Check checksum equality, nonzero native
+counts in enabled modes and zero errors. Guest services are bypassed
+during timing. Compare medians within each architecture only. These
+short arithmetic loops do not establish application speed or battery life.
 
 For profiling only, add -DMACEMU_PROFILE_OPS to CXX in fresh interpreter
 builds. Snapshot guest_hist and guest_pairs as 65536 unsigned 64-bit

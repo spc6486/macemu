@@ -36,6 +36,9 @@ static bool retry_via_enabled()
 }
 #endif
 #include "arm64_leaf.h"
+#ifdef MACEMU_FIXED_WORK
+#include "fixed_work.h"
+#endif
 #ifdef MACEMU_COUNT_GUEST
 // Single emulation thread. Read externally at sample boundaries.
 unsigned long guest_executed;
@@ -636,6 +639,21 @@ void powerpc_cpu::execute(uint32 entry)
 	uint32 tick_return = 0;
 #endif
 	bool invalidated_cache = false;
+#ifdef MACEMU_FIXED_WORK
+	FixedWork bench(RAMBaseHost,RAMBase,RAMSize);
+	// lwzx / add / xor / mullw / addi / b start
+	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
+	for (unsigned i=0;i<6;i++) {
+		uint32 be=__builtin_bswap32(loop[i]);
+		memcpy(RAMBaseHost+65536+i*4,&be,4);
+	}
+	regs().gpr[4]=RAMBase+8188;
+	regs().gpr[5]=4;
+	regs().gpr[6]=0;
+	regs().gpr[7]=4;
+	regs().gpr[8]=3;
+	entry=bench.start_pc;
+#endif
 	pc() = entry;
 #if PPC_EXECUTE_DUMP_STATE
 	const bool dump_state = true;
@@ -760,8 +778,9 @@ void powerpc_cpu::execute(uint32 entry)
 				unsigned prefix = 0;
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-				if (bi->size > 2 && bi->di[0].opcode>>26==32 &&
-					bi->di[1].opcode>>26==32 &&
+				if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
+					bi->di[1].opcode>>26==32) ||
+					a64leaf::PBlock::indexed(bi->di[0].opcode)) &&
 					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];
@@ -773,7 +792,8 @@ void powerpc_cpu::execute(uint32 entry)
 							file=shadow;
 						}
 						bool ok;
-						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok);
+						const uint8 *validated=nullptr;
+						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated);
 						if (ok) {
 							prefix=block.n;
 							block_ops+=prefix;
@@ -788,6 +808,22 @@ void powerpc_cpu::execute(uint32 entry)
 							} else {
 								pc()=next;
 								lr()=link;
+								// Only re-enter a complete store-free direct self-loop.
+								// Address inputs, PC and LR remain invariant. Read RAM
+								// anew and yield to every pending interrupt or invalidation.
+								if (block.branch && next==bi->pc && block.stable_address) {
+									for (unsigned i=1;i<32 && spcflags().empty();++i) {
+#ifdef MACEMU_FIXED_WORK
+										bench.step(pc(),file[6],block_ops,block_errors);
+#endif
+#ifdef MACEMU_COUNT_GUEST
+										guest_executed+=prefix;
+#endif
+										block.execute(file,validated);
+										block_ops+=prefix;
+										block_loads+=block.loads;
+									}
+								}
 							}
 						}
 					}
@@ -806,6 +842,10 @@ void powerpc_cpu::execute(uint32 entry)
 					} while (--n > 0);
 				}
 
+#ifdef MACEMU_FIXED_WORK
+				bench.step(pc(),regs().gpr[6],block_ops,block_errors);
+				continue;
+#endif
 #ifdef MACEMU_HAVE_TICK_WAIT
 				// Track the executed TickCount prologue (mflr r0, lwz r3,
 				// 0x16a(0)). Only consider its own return site, and only a

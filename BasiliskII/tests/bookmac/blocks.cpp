@@ -40,7 +40,7 @@ int main() {
     bool ok;
     Word g[32]={}, lr=0;
     for (int i=0;i<32;i++) p.ready(code,5);
-    assert(p.n==5 && p.branch);
+    assert(p.n==5 && p.branch && !p.stable_address);
     g[4]=0x11001;
     p.run(400,g,lr,ram,0x10000,sizeof ram,ok);
     assert(!ok && lr==0 && g[3]==0);
@@ -69,6 +69,41 @@ int main() {
     batch[0].opcode=0x80840000; // overwrites the base
     PBlock hazard;
     for (int i=0;i<64;i++) assert(!hazard.ready(batch,3));
+    for (unsigned math : {0xd081,0x9081}) {
+        MBlock longer;
+        unsigned loop[]={0x2030,0x28fc,math,0xb580,0x4840,0x4840,0x4a80,0x66f0};
+        for (int i=0;i<32;i++) longer.ready([&](unsigned j){return loop[j];});
+        assert(longer.count()==7 && longer.extended);
+        f[8]=4096;
+        f[2]=4;
+        assert(longer.address(f)==4096);
+        for (int i=0;i<100000;i++) {
+            Word a=rand(), b=f[1]=rand(), x=0;
+            for (int j=0;j<4;j++) pair[4096+j]=a>>(24-8*j);
+            Word expect=(math==0xd081?a+b:a-b)^4;
+            Word delta=longer.run(f,pair+4096,nz,&x);
+            assert(nz==expect && f[0]==expect && delta==(expect?0:16));
+            assert(x==(math==0xd081?(a+b<a):(a<b)));
+        }
+        loop[1]=0x29fc;
+        assert(!longer.ready([&](unsigned j){return loop[j];}));
+    }
+    // lwzx/lbzx, add, xor, and, subf, mullw, addi, or, backward b
+    for (Word first : {0x7c64282eu,0x7c6428aeu}) {
+        Insn seq[]={{first},{0x7cc33a14},{0x7cc84278},{0x7d094838},
+                    {0x7d493050},{0x7d6a39d6},{0x398b0001},{0x7d8d6378},{0x4bffffe0}};
+        PBlock group;
+        for (int i=0;i<32;i++) group.ready(seq,9);
+        assert(group.n==9 && group.stable_address);
+        for (int i=0;i<100000;i++) {
+            Word a=rand(), b=g[7]=rand(), c=g[8]=rand(), d=g[9]=rand();
+            for (int j=0;j<4;j++) pair[4096+j]=a>>(24-8*j);
+            g[4]=4096; g[5]=0;
+            if (first&128) a>>=24;
+            assert(group.run(100,g,lr,pair,0,sizeof pair,ok)==100 && ok);
+            assert(g[3]==a && g[13]==((a+b)-(((a+b)^c)&d))*b+1);
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

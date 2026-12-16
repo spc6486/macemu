@@ -21,7 +21,7 @@ struct Writer {
     Word dirty=0;
     unsigned reg(unsigned guest,bool read=true) {
         for (unsigned i=0;i<used;i++) if (owners[i]==guest) return i+3;
-        // At most four operations with three operands each.
+        // PPC decode stops before a thirteenth distinct register.
         owners[used++]=guest;
         if (read) load(used+2,guest);
         return used+2;
@@ -49,7 +49,7 @@ struct Writer {
 };
 
 struct MBlock {
-    static constexpr unsigned limit=5;
+    static constexpr unsigned limit=10;
     unsigned n=0, hits=0;
     uint16_t words[limit]={};
     Page page;
@@ -59,24 +59,59 @@ struct MBlock {
         return false;
     }
     int base=-1;
+    bool extended=false, arithmetic=false;
+    unsigned count() const { return n-unsigned(extended); }
+    static bool indexed(unsigned op) {
+        return (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
+    }
+    static bool math(unsigned op) {
+        return (op&0xf1f8)==0xd080 || (op&0xf1f8)==0x9080;
+    }
+    Word address(const Word *file) const {
+        Word addr=file[base];
+        if (extended) {
+            unsigned ext=words[1];
+            Word idx=file[ext>>12];
+            if (!(ext&0x800)) idx=Word(int16_t(idx));
+            addr+=idx+Word(int8_t(ext));
+        }
+        return addr;
+    }
     static bool memory(unsigned op) {
-        return (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
+        return indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
     }
     static bool accepts(unsigned op) {
-        return memory(op) || (op&0xf100)==0x7000 || (op&0xf1f8)==0x2000 ||
+        return math(op) || memory(op) || (op&0xf1f8)==0xc080 || (op&0xf1f8)==0x8080 ||
+               (op&0xf1f8)==0xb180 || (op&0xf100)==0x7000 || (op&0xf1f8)==0x2000 ||
                (op&0xf1f8)==0x1000 || (op&0xfff8)==0x4840 ||
                (op&0xfff8)==0xe198 || (op&0xfff8)==0x4a80 ||
                (op&0xfff8)==0x4a40 || (op&0xfff8)==0x4a00;
     }
     bool compile() {
-        Word *start=page.begin(80);
+        Word *start=page.begin(128);
         if (!start) return false;
         Writer w(start);
         for (unsigned i=0;i<n-1;i++) {
             unsigned op=words[i], src=op&7, dest=(op>>9)&7;
             if (memory(op)) {
+                if (indexed(op)) ++i;
                 w.read_be(15);
                 if ((op>>12)==2) w.copy(w.output(dest),15);
+                continue;
+            }
+            if (math(op) || (op>>12)==8 || (op>>12)==12 || (op>>12)==11) {
+                if ((op>>12)==11) { unsigned tmp=src; src=dest; dest=tmp; }
+                unsigned a=w.reg(dest), b=w.reg(src);
+                bool sub=(op>>12)==9;
+                Word code=math(op)?(sub?0x6b000000:0x2b000000):
+                    (op>>12)==12?0x0a000000:(op>>12)==8?0x2a000000:0x4a000000;
+                *w.p++=code|(b<<16)|(a<<5)|15;
+                if (math(op)) {
+                    // 68K X is carry on addition, borrow on subtraction.
+                    *w.p++=sub?0x1a9f27f0:0x1a9f37f0; // cset w16,cc/cs
+                    *w.p++=0xb9000450; // str w16,[x2,#4]
+                }
+                w.copy(w.output(dest),15);
                 continue;
             }
             if ((op>>12)==7) {
@@ -114,34 +149,47 @@ struct MBlock {
             return !page.failed;
         }
         if (++hits<32 || page.failed) return false;
-        hits=0; base=-1;
+        hits=0; base=-1; extended=arithmetic=false;
         for (unsigned i=0;i<limit;i++) {
             unsigned op=words[i]=read(i);
             if (i && ((op&0xfe00)==0x6600) && (op&255) && !(op&1)) {
                 // ROL sets carry. Only allow it before a flag-defining op.
-                if ((words[i-1]&0xfff8)==0xe198) return false;
+                if (!(extended && i==2) &&
+                    ((words[i-1]&0xfff8)==0xe198 || math(words[i-1]))) return false;
                 n=i+1;
                 return compile();
             }
             if (memory(op)) {
                 if (base>=0) return false;
                 base=8+(op&7);
+                if (indexed(op)) {
+                    // Only a leading brief unscaled extension. No memory indirection.
+                    if (i || ((words[1]=read(1))&0x0700)) return false;
+                    extended=true;
+                    ++i;
+                }
             }
             if (!accepts(op)) break;
+            arithmetic |= math(op);
         }
         return false;
     }
-    Word run(Word *file,const void *data,Word &nz) {
-        return reinterpret_cast<Word(*)(Word*,const void*,Word*)>(page.code)(file,data,&nz);
+    Word run(Word *file,const void *data,Word &nz, Word *extend=nullptr) {
+        Word result[2]={};
+        Word delta=reinterpret_cast<Word(*)(Word*,const void*,Word*)>(page.code)(file,data,result);
+        nz=result[0];
+        if (extend && arithmetic) *extend=result[1];
+        return delta;
     }
 };
 
-// Translate up to four operations and optionally consume a direct branch.
+// Translate up to eight operations and optionally consume a direct branch.
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
-    Word ops[5]={};
+    Word ops[9]={};
     unsigned n=0, hits=0;
     unsigned loads=0;
+    bool stable_address=false;
     bool branch=false;
     Page page;
     unsigned misses=0;
@@ -149,21 +197,25 @@ struct PBlock {
         if (++misses==8192) { n=hits=misses=0; branch=false; }
         return false;
     }
-    static bool indexed(Word op) { return op>>26==31 && (op&2047)==174; }
+    static bool indexed(Word op) { return op>>26==31 && ((op&2047)==174 || (op&2047)==46); }
+    static bool byte_load(Word op) { return indexed(op) && (op&2047)==174; }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
     bool compile() {
-        Word *start=page.begin(64);
+        Word *start=page.begin(128);
         if (!start) return false;
         Writer w(start);
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
-            if (k==32) w.read_be(w.output(d),i);
+            if (k==32 || (indexed(op) && !byte_load(op))) w.read_be(w.output(d),i);
             else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
             else if (k==31) {
-                bool add=(op&2047)==532, mul=(op&2047)==470;
-                unsigned src=w.reg(add||mul?a:d), rhs=w.reg(b);
-                unsigned out=w.output(add||mul?d:a);
-                Word code=add?0x0b000000:mul?0x1b007c00:0x2a000000;
+                unsigned xo=op&2047;
+                bool add=xo==532, mul=xo==470, sub=xo==80;
+                unsigned src=w.reg(add||mul||sub?a:d), rhs=w.reg(b);
+                unsigned out=w.output(add||mul||sub?d:a);
+                if (sub) { unsigned t=src; src=rhs; rhs=t; }
+                Word code=add?0x0b000000:mul?0x1b007c00:sub?0x4b000000:
+                    xo==632?0x4a000000:xo==56?0x0a000000:0x2a000000;
                 *w.p++=code|(rhs<<16)|(src<<5)|out;
             } else {
                 bool add=k==14 || k==15;
@@ -173,6 +225,9 @@ struct PBlock {
                 *w.p++=(add?0x0b0f0000:0x2a0f0000)|(src<<5)|w.output(add?d:a);
             }
         }
+        unsigned a=(ops[0]>>16)&31, b=(ops[0]>>11)&31;
+        stable_address=loads && (!a || !(w.dirty&(Word(1)<<a))) &&
+                       (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
         w.flush();
         *w.p++=ret;
         return page.seal(w.p);
@@ -189,10 +244,14 @@ struct PBlock {
         if (++hits<32) return false;
         hits=loads=0;
         bool base_valid=true;
-        for (unsigned i=0;i<size && i<5;i++) {
+        Word touched=0;
+        for (unsigned i=0;i<size && i<9;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
             if (i && k==18 && i+1==size) { branch=true; n++; break; }
-            if (i==4 || i+1==size) break;
+            if (i==8 || i+1==size) break;
+            touched|=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
+            if (k==31) touched|=Word(1)<<((op>>11)&31);
+            if (__builtin_popcount(touched)>12) break;
             if (load_op(op)) {
                 if (i && (!base_valid || loads!=i || k!=32 || ops[0]>>26!=32 ||
                     ((op^ops[0])&0x1f0000) ||
@@ -202,13 +261,17 @@ struct PBlock {
                 ++loads;
                 ++n;
             } else if (k==14 || k==15 || k==24 || k==25 ||
-                (k==31 && (xo==532 || xo==470 || xo==888))) n++;
+                (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56))) n++;
             else break;
         }
-        if (n<2) { n=0; return false; }
+        if (n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
         return compile();
     }
-    Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,bool &ok) {
+    void execute(Word *file, const uint8_t *data) const {
+        reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);
+    }
+    Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,
+             bool &ok,const uint8_t **validated=nullptr) {
         ok=false;
         const uint8_t *data=nullptr;
         Word op=ops[0];
@@ -216,14 +279,15 @@ struct PBlock {
             unsigned a=(op>>16)&31;
             Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
             data=ram_word(host,base,size,addr&~Word(3));
-            if (!data || (!indexed(op) && (addr&3))) return pc;
+            if (!data || (!byte_load(op) && (addr&3))) return pc;
             if (loads>1) {
                 Word last=addr+4*(loads-1);
                 if (last<addr || !ram_word(host,base,size,last)) return pc;
             }
             data+=addr&3;
         }
-        reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);
+        if (validated) *validated=data;
+        execute(file,data);
         ok=true;
         if (!branch) return pc+4*n;
         Word br=ops[n-1], disp=br&0x03fffffc;
