@@ -46,6 +46,8 @@ public:
 	void init()
 		{ mask = 0; lock = SPIN_LOCK_UNLOCKED; }
 
+	const uint32 *pending_address() const { return &mask; }
+
 	bool empty() const
 		{ return (mask == 0); }
 

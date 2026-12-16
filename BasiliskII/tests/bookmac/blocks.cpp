@@ -303,6 +303,21 @@ int main() {
         file[1]=1;status=1;
         assert(!fp.run(file,status));
     }
+    {
+        Insn code[]={{0x7c64282e},{0x7cc61a14},{0x4bfffff8}};
+        PBlock chain;
+        for(int i=0;i<32;i++) chain.ready(code,3);
+        assert(chain.chain);
+        Word pending=1;
+        g[4]=4096;g[5]=0;g[6]=1;
+        assert(!chain.repeat(g,ram+4096,&pending) && g[6]==1);
+        pending=0;
+        for(int i=0;i<10000;i++) {
+            Word x=rand(),v=g[6];
+            for(unsigned k=0;k<4;k++) ram[4096+k]=x>>(24-8*k);
+            assert(chain.repeat(g,ram+4096,&pending)==31 && g[6]==v+31*x);
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

@@ -15,7 +15,8 @@ struct Writer {
         if (v>>16) *p++=mov16(r,v>>16,true);
     }
     void copy(unsigned d, unsigned s) { *p++=0x2a0003e0|(s<<16)|d; }
-    void load(unsigned r,unsigned g) { *p++=0xb9400000|(g<<10)|r; }
+    Word *reload[12]={};
+    void load(unsigned r,unsigned g) { reload[r-3]=p; *p++=0xb9400000|(g<<10)|r; }
     void save(unsigned r,unsigned g) { *p++=0xb9000000|(g<<10)|r; }
     unsigned owners[12]={}, used=0;
     Word dirty=0;
@@ -400,6 +401,11 @@ struct PBlock {
     unsigned n=0, hits=0;
     unsigned loads=0;
     bool stable_address=false;
+    Word *chain=nullptr;
+    Word repeat(Word *file,const uint8_t *data,const Word *pending) const {
+        if (!chain || !data || !pending || *pending) return 0;
+        return reinterpret_cast<Word(*)(Word*,const void*,const Word*)>(chain)(file,data,pending);
+    }
     bool branch=false, conditional=false;
     static Word branch_target(Word pc,Word op,Word &ctr,Word cr,Word &lr) {
         unsigned bo=(op>>21)&31, bi=(op>>16)&31;
@@ -514,9 +520,37 @@ struct PBlock {
         unsigned a=(ops[0]>>16)&31, b=(ops[0]>>11)&31;
         stable_address=!conditional && !guarded && loads && (!a || !(w.dirty&(Word(1)<<a))) &&
                        (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
+        Word *body_end=w.p;
         w.flush();
         if (guarded) w.constant(0,1);
         *w.p++=ret;
+        chain=nullptr;
+        if (branch && stable_address && body_end-start<90) {
+            // Second entry chains a direct self-edge only. Keep inputs in
+            // W3-W14, reload guest RAM and poll special flags on every lap.
+            chain=w.p;
+            *w.p++=landing;
+            for (auto load:w.reload) if (load) *w.p++=*load;
+            w.constant(17,0);
+            Word *loop=w.p;
+            *w.p++=0x88dffc50; // ldar w16,[x2]
+            Word *stop=w.p++;
+            for (Word *q=start+1;q<body_end;q++) {
+                bool input=false;
+                for (auto load:w.reload) input|=load==q;
+                if (!input) *w.p++=*q;
+            }
+            *w.p++=0x11000631; // add w17,w17,#1
+            *w.p++=0x71007e3f; // cmp w17,#31
+            Word back=Word(loop-w.p)&0x7ffff;
+            *w.p++=0x54000003|(back<<5);
+            *stop=0x35000010|(Word(w.p-stop)<<5);
+            Word *empty=w.p++;
+            w.flush();
+            *empty=0x34000011|(Word(w.p-empty)<<5);
+            w.copy(0,17);
+            *w.p++=ret;
+        }
         if (guarded) {
             for (unsigned i=0;i<n_exits;i++) *exits[i]|=Word(w.p-exits[i])<<5;
             w.constant(0,0);

@@ -1640,7 +1640,7 @@ void m68k_do_execute (void)
 					file=shadow;
 				}
 				uint32 x=GET_XFLG(), vc;
-				const uint32 target=pc+b.run(file,data,nz,&x,&vc);
+				uint32 target=pc+b.run(file,data,nz,&x,&vc);
 				block_ops+=b.count();
 				if (mode==a64leaf::Verify) {
 					for (unsigned i=0;i<b.n;i++) {
@@ -1655,7 +1655,23 @@ void m68k_do_execute (void)
 						mode=a64leaf::Off;
 					}
 				} else {
-					SET_XFLG(x);
+#ifndef MACEMU_FIXED_WORK
+                    // Chain a bounded self-edge. Recheck code, IRQs and
+                    // tick budget. Only reuse a fixed address or no RAM.
+                    if (b.base<0 || (!b.extended && !b.post(b.words[0]))) {
+                        for (unsigned lap=1;lap<8 && target==pc && !regs.spcflags &&
+                             emulated_ticks+2*b.count()<65536 && b.ready(fetch);++lap) {
+                            target=pc+b.run(file,data,nz,&x,&vc);
+                            emulated_ticks+=b.count();
+                            block_ops+=b.count();
+                            if (data) ++block_loads;
+#ifdef MACEMU_COUNT_GUEST
+                            guest_executed+=b.count();
+#endif
+                        }
+                    }
+#endif
+                    SET_XFLG(x);
 					SET_NFLG(nz>>31);
 					SET_ZFLG(!nz);
 					SET_VFLG(vc>>1);

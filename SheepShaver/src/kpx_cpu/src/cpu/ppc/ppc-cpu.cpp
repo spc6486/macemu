@@ -859,17 +859,19 @@ void powerpc_cpu::execute(uint32 entry)
 								// Address inputs, PC and LR remain invariant. Read RAM
 								// anew and yield to every pending interrupt or invalidation.
 								if (block.branch && next==bi->pc && block.stable_address) {
-									for (unsigned i=1;i<32 && spcflags().empty();++i) {
+									unsigned extra=0;
 #ifdef MACEMU_FIXED_WORK
-										bench.step(pc(),file[6],block_ops,block_errors);
+                                    if (bench.completed+32<=(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds))
+#endif
+                                        extra=block.repeat(file,validated,spcflags().pending_address());
+#ifdef MACEMU_FIXED_WORK
+                                    bench.completed+=extra;
 #endif
 #ifdef MACEMU_COUNT_GUEST
-										guest_executed+=prefix;
+                                    guest_executed+=extra*prefix;
 #endif
-										block.execute(file,validated);
-										block_ops+=prefix;
-										block_loads+=block.loads;
-									}
+                                    block_ops+=extra*prefix;
+                                    block_loads+=extra*block.loads;
 								}
                             }
                             if (block.store_width) {
