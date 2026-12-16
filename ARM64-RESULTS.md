@@ -157,3 +157,45 @@ divergences. All eight runs showed moving gameplay, zero measured audio
 underruns and clean exits. All except native Basilisk II Doom showed the
 thermal soft limit during sampling. Do not infer speed or energy savings
 from these counts. Keep translation opt-in and separate from production.
+### ARM64 development branch, 16 December 2026
+
+Median thread CPU ms for two million fixed iterations, five runs per mode
+after warm-up. Every checksum matched. The rotate workloads repeatedly pack
+the same byte. These are favorable synthetic loops. The first 68K version
+took 123.31 ms against 101.65 ms interpreted. Fusing the test and branch
+made the difference. PowerPC benchmarks preceded the final guarded reads.
+
+| Loop | Interpreter | Native | Ratio |
+| --- | ---: | ---: | ---: |
+| 68K integer | 128.80 | 76.53 | 1.68× |
+| 68K byte packing with fused branch | 101.71 | 68.73 | 1.48× |
+| PPC integer | 50.89 | 15.88 | 3.20× |
+| PPC rotate and insert | 61.74 | 27.21 | 2.27× |
+
+Native guest instruction coverage equals the delta of block_ops divided
+by the delta of guest_executed. Counted gameplay samples lasted 3–7 s
+because of heat. Every final game comparison hit the thermal soft limit.
+The results do not establish game acceleration or energy savings.
+
+| Demo | Native coverage | Verified coverage |
+| --- | ---: | ---: |
+| Basilisk II Doom II | 11.89% | 12.07% |
+| Basilisk II Duke 3D | 0.73% | 0.75% |
+| SheepShaver Doom II | 0.084% | 0.094% |
+| SheepShaver Duke 3D | 5.36% | 5.86% |
+
+All four final checks recorded zero translator mismatches and no underruns.
+SheepShaver Duke reached 0.142% before adding guarded loads after arithmetic.
+The sampled Doom PPC blocks include floating-point transfers, stores and
+function prologues. Duke uses multiply, shifts, indexed reads and stores.
+Further work should measure per-block dispatch cost before enabling more
+short blocks. Indexed stores need precise side exits and invalidation.
+
+One early SheepShaver Duke verifier run at the rotate stage reported an
+illegal instruction at 0x5046d35c (0x0f030000) followed by SIGSEGV even
+though the wrapper returned status 0.
+Two retries and the later guarded verifier and native runs completed.
+Causation remains open. Keep the experimental builds out of production.
+A Basilisk II Duke run needed a second quit command. Its Finder capture
+also showed Gateway not running. Serial regression tests passed but live
+Gateway continuity was not qualified in these disposable guests.

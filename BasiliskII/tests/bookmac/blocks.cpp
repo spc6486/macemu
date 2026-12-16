@@ -196,6 +196,36 @@ int main() {
         PBlock record;
         for (int i=0;i<32;i++) assert(!record.ready(seq,3));
     }
+    // An early LWZU and later dependent LBZX must both be safe before
+    // the updated base or any arithmetic result is visible to the guest.
+    for (Word xo: {48u,1072u}) {
+        Insn code[]={{0x7c642a14}, // add r3,r4,r5
+                     {0x84c7fffc}, // lwzu r6,-4(r7)
+                     {0x7cc84800|xo}, // slw/srw r8,r6,r9
+                     {0x7d4358ae}, // lbzx r10,r3,r11
+                     {0x396a0001}, // addi r11,r10,1
+                     {0x48000004}};
+        PBlock mix;
+        for (int i=0;i<32;i++) mix.ready(code,6);
+        assert(mix.guarded && mix.n==6 && mix.loads==2 && !mix.stable_address);
+        for (unsigned i=0;i<100000;i++) {
+            Word x=rand(), shift=g[9]=rand();
+            for (int j=0;j<4;j++) ram[4096+j]=x>>(24-8*j);
+            g[4]=0x10000;g[5]=4096;g[7]=0x11004;g[11]=i&3;
+            assert(mix.run(100,g,lr,ram,0x10000,sizeof ram,ok)==124 && ok);
+            Word v=shift&32?0:xo==48?x<<(shift&31):x>>(shift&31);
+            assert(g[3]==0x11000 && g[6]==x && g[7]==0x11000 && g[8]==v);
+            assert(g[10]==ram[4096+(i&3)] && g[11]==g[10]+1);
+        }
+        for (Word bad: {0u,1u,2u,3u}) {
+            g[7]=bad==0?0x11005:bad==1?0x11000:0x11004;
+            g[11]=bad==2?4:bad==3?~Word(0):1;
+            Word saved[32], link=lr;
+            memcpy(saved,g,sizeof g);
+            assert(mix.run(100,g,lr,ram,0x10000,sizeof ram,ok)==100 && !ok);
+            assert(!memcmp(saved,g,sizeof g) && link==lr);
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

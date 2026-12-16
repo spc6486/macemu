@@ -249,10 +249,17 @@ struct MBlock {
     }
 };
 
-// Translate up to eight operations and optionally consume a direct branch.
+// Translate up to twelve operations and optionally consume a direct branch.
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
-    Word ops[9]={};
+    static constexpr unsigned limit=12;
+    Word ops[limit+1]={};
+    struct Span { const uint8_t *host; Word base, last; };
+    static_assert(sizeof(Span)==16,"AArch64 RAM descriptor");
+    bool guarded=false;
+    static bool arithmetic_entry(Word op) {
+        return rotate(op) || (op>>26==31 && ((op&2047)==532 || (op&2047)==470));
+    }
     unsigned n=0, hits=0;
     unsigned loads=0;
     bool stable_address=false;
@@ -271,12 +278,42 @@ struct PBlock {
     }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
     bool compile() {
-        Word *start=page.begin(128);
+        // At most 18 words per guarded load plus register loads and spills.
+        Word *start=page.begin(256);
         if (!start) return false;
         Writer w(start);
+        Word *exits[3*limit];
+        unsigned n_exits=0;
+        auto reject=[&](unsigned condition) {
+            exits[n_exits++]=w.p;
+            *w.p++=0x54000000|condition;
+        };
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
-            if (indexed(op) && half_load(op)) {
+            if (guarded && (k==33 || byte_load(op))) {
+                // Compute the effective address in guest width. No guest
+                // state is committed until every RAM check has passed.
+                unsigned base=a?w.reg(a):31;
+                if (k==33) w.constant(17,Word(int16_t(op)));
+                unsigned idx=k==33?17:w.reg(b);
+                *w.p++=0x0b00000f|(idx<<16)|(base<<5);
+                *w.p++=0xb9400850; // ldr w16,[x2,#8]
+                *w.p++=0x4b1001ef; // sub w15,w15,w16
+                *w.p++=0x714005ff; // cmp w15,#4096
+                reject(3); // lo
+                *w.p++=0xb9400c51; // ldr w17,[x2,#12]
+                *w.p++=0x6b1101ff;
+                reject(8); // hi
+                if (k==33) {
+                    *w.p++=0x720005ff; // tst w15,#3
+                    reject(1);
+                    *w.p++=0x0b1001e0|w.output(a);
+                }
+                unsigned out=w.output(d);
+                *w.p++=0xf9400050;
+                *w.p++=(k==33?0xb86f6a00:0x386f6a00)|out;
+                if (k==33) *w.p++=0x5ac00800|(out<<5)|out;
+            } else if (indexed(op) && half_load(op)) {
                 unsigned out=w.output(d);
                 *w.p++=0x79400020|out; // ldrh
                 *w.p++=0x5ac00400|(out<<5)|out; // rev16
@@ -304,6 +341,13 @@ struct PBlock {
                 unsigned src=w.reg(add||mul||sub?a:d), rhs=w.reg(b);
                 unsigned out=w.output(add||mul||sub?d:a);
                 if (sub) { unsigned t=src; src=rhs; rhs=t; }
+                if (xo==48 || xo==1072) {
+                    // PPC uses six count bits. A zero-extended 64-bit shift
+                    // followed by truncation gives zero for counts 32..63.
+                    *w.p++=(xo==48?0x9ac02000:0x9ac02400)|(rhs<<16)|(src<<5)|out;
+                    w.copy(out,out);
+                    continue;
+                }
                 Word code=add?0x0b000000:mul?0x1b007c00:sub?0x4b000000:
                     xo==632?0x4a000000:xo==56?0x0a000000:0x2a000000;
                 *w.p++=code|(rhs<<16)|(src<<5)|out;
@@ -316,10 +360,16 @@ struct PBlock {
             }
         }
         unsigned a=(ops[0]>>16)&31, b=(ops[0]>>11)&31;
-        stable_address=loads && (!a || !(w.dirty&(Word(1)<<a))) &&
+        stable_address=!guarded && loads && (!a || !(w.dirty&(Word(1)<<a))) &&
                        (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
         w.flush();
+        if (guarded) w.constant(0,1);
         *w.p++=ret;
+        if (guarded) {
+            for (unsigned i=0;i<n_exits;i++) *exits[i]|=Word(w.p-exits[i])<<5;
+            w.constant(0,0);
+            *w.p++=ret;
+        }
         return page.seal(w.p);
     }
     template<class Decoded>
@@ -332,17 +382,22 @@ struct PBlock {
             return true;
         }
         if (++hits<32) return false;
-        hits=loads=0;
+        hits=loads=0; guarded=arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
-        for (unsigned i=0;i<size && i<9;i++) {
+        for (unsigned i=0;i<size && i<=limit;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
             if (i && k==18 && i+1==size) { branch=true; n++; break; }
-            if (i==8 || i+1==size) break;
+            if (i==limit || i+1==size) break;
             touched|=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
             if (k==31) touched|=Word(1)<<((op>>11)&31);
             if (__builtin_popcount(touched)>12) break;
-            if (load_op(op)) {
+            if (guarded && (k==33 || byte_load(op))) {
+                unsigned a=(op>>16)&31;
+                if (k==33 && (!a || a==((op>>21)&31))) break;
+                ++loads;
+                ++n;
+            } else if (load_op(op)) {
                 if (i && (!base_valid || loads!=i || k!=32 || ops[0]>>26!=32 ||
                     ((op^ops[0])&0x1f0000) ||
                     int16_t(op)!=int16_t(ops[0])+int(4*i))) break;
@@ -351,10 +406,10 @@ struct PBlock {
                 ++loads;
                 ++n;
             } else if (rotate(op) || k==14 || k==15 || k==24 || k==25 ||
-                (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56))) n++;
+                (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56 || xo==48 || xo==1072))) n++;
             else break;
         }
-        if (n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
+        if ((guarded && (!loads || n<5)) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
         return compile();
     }
     void execute(Word *file, const uint8_t *data) const {
@@ -377,7 +432,14 @@ struct PBlock {
             data+=addr&3;
         }
         if (validated) *validated=data;
-        execute(file,data);
+        if (guarded) {
+            // Aligned base and length make the final aligned word safe.
+            if (!host || (base&3) || (size&3) || size<=4096 || base>~Word(0)-(size-1))
+                return pc;
+            Span span{host,base,size-1};
+            if (!reinterpret_cast<Word(*)(Word*,const void*,const Span*)>(page.code)(file,data,&span))
+                return pc;
+        } else execute(file,data);
         ok=true;
         if (!branch) return pc+4*n;
         Word br=ops[n-1], disp=br&0x03fffffc;

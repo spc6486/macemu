@@ -782,7 +782,8 @@ void powerpc_cpu::execute(uint32 entry)
 				static thread_local auto mode = a64leaf::mode();
 				if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
 					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
-					a64leaf::PBlock::indexed(bi->di[0].opcode)) &&
+					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
+					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))) &&
 					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];

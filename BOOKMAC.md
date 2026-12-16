@@ -216,21 +216,31 @@ reuse and retire a stale slot after 8192 consecutive conflicts. W3 through
 W14 hold cached guest registers. Spill dirty values before returning.
 There are no helper calls, chained native pages or direct guest stores.
 
-Basilisk II probes TST and indexed MOVE.L. Blocks end in a short even
-nonzero BEQ or BNE within ten words. A leading brief indexed access
+Basilisk II probes TST, indexed MOVE.L, CMP.L and ROL.L by eight.
+Within ten words, integer comparisons support all 14 short even nonzero
+conditional branches with 68K borrow semantics. Other flag producers
+support BEQ and BNE. Repeated ROL.L and MOVE.B pairs with distinct source
+and destination can fall through or include a final TST.L and BEQ or BNE. A leading brief indexed access
 may use an unscaled word or long index and signed byte displacement.
 Reject full extensions, memory indirection and scaled indexing. A block
 can contain one checked RAM read. Arithmetic includes register ADD.L,
 SUB.L, AND.L, OR.L and EOR.L. Materialize X from the last addition or
-subtraction. Require the final flag producer to clear V and C, preserving
-X. Other operations include MOVEQ, register MOVE.B and MOVE.L, SWAP
+subtraction. A final CMP.L exports V and C while preserving X. Other final
+flag producers must clear V and C. Other operations include MOVEQ, register MOVE.B and MOVE.L, SWAP
 and ROL.L by eight. Reject pending special handling, tracing, tick wrap
 and out-of-RAM fetches. Count instruction words separately from ticks.
 
-SheepShaver probes adjacent LWZ pairs and leading LBZX or LWZX.
-Translate up to eight operations plus a direct branch, subject to a
+SheepShaver probes adjacent LWZ pairs, LWZ with a rotate, and leading
+LBZX, LWZX, LHZX or LHAX. Longer blocks may start with ADD, MULLW,
+RLWINM or RLWIMI. These arithmetic entries require at least five
+instructions and a guarded load. Computed LBZX and LWZU addresses are
+checked in native code before each access. All register writes remain
+local until every guard succeeds. Failure returns to the interpreter
+at the original PC. These blocks never reuse a validated pointer.
+Translate up to twelve operations plus a direct branch, subject to a
 12-register limit. Supported arithmetic includes ADDI, ADDIS, ORI, ORIS,
-ADD, MULLW, SUBF, AND, XOR and OR without overflow or record updates.
+ADD, MULLW, SUBF, AND, XOR, OR, SLW, SRW, RLWINM and RLWIMI without
+overflow or record updates.
 An indexed prefix must cover at least three guest operations. B and BL
 support absolute and relative targets. Skip logging and non-linear blocks.
 Require unchanged bases for consecutive word reads, check both ends of
@@ -242,6 +252,9 @@ pending special handling before every repeat. Verification uses single
 iterations. The native fixed-work runs also check the final checksum.
 
 #### Disk-free guest workload
+
+Set MACEMU_BENCH_ROTATE=1 for the byte packing and rotate workload.
+Unset the variable for the original integer workload.
 
 Create separate fresh Linux ARM64 build trees using the same options
 as the experimental build. Add `-DMACEMU_FIXED_WORK` to the C++ compiler
