@@ -1630,7 +1630,7 @@ void m68k_do_execute (void)
 	if (a64leaf::MBlock::post(cft_map(opcode)) || a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
-		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
+		if (mode != a64leaf::Off && mode != a64leaf::Transfers && !regs.spcflags && !regs.t1 && !regs.t0 &&
 			emulated_ticks < 65526 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
 			RAMSize >= 20 && pc-RAMBaseMac <= RAMSize-20) {
 			static thread_local a64leaf::MBlock blocks[256];

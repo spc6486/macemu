@@ -48,9 +48,11 @@ constexpr Word landing = 0xd503245f, ret = 0xd65f03c0; // BTI c, RET
 inline Word mov16(unsigned rd, Word value, bool high = false) {
     return (high ? 0x72a00000u : 0x52800000u) | ((value & 65535) << 5) | rd;
 }
-enum Mode { Off, Native, Verify, Adaptive };
+enum Mode { Off, Native, Verify, Adaptive, Transfers, Combined };
 inline Mode mode() {
     const char *s = getenv("MACEMU_ARM64_LEAF");
+    if (s && !strcmp(s, "combined")) return Combined;
+    if (s && !strcmp(s, "transfers")) return Transfers;
     if (s && !strcmp(s, "adaptive")) return Adaptive;
     if (s && !strcmp(s, "verify")) return Verify;
     return s && !strcmp(s, "1") ? Native : Off;

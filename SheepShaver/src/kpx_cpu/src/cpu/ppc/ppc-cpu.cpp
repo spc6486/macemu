@@ -63,6 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads;
+unsigned long fp_transfers, prologue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -797,7 +798,46 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-				if (mode!=a64leaf::Off && bi->size>2 && bi->di[0].opcode>>26==63 &&
+				if ((mode==a64leaf::Verify || mode==a64leaf::Transfers || mode==a64leaf::Combined) &&
+					bi->size>2 && a64leaf::TransferBlock::entry(bi->di[0].opcode,bi->di[1].opcode) &&
+					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
+					static thread_local a64leaf::TransferBlock transfers[256];
+					auto &tx=transfers[((pc()>>2)^(pc()>>10))&255];
+					a64leaf::TransferBlock::Args args;
+					if (tx.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || tx.cost.allowed())) {
+						bool sample=mode==a64leaf::Adaptive && tx.cost.trial();
+						bool checking=sample || mode==a64leaf::Verify;
+						if (tx.prepare(args,regs().gpr,RAMBaseHost,RAMBase,RAMSize,decoded_pages,checking)) {
+							uint32 shadow[32];
+							uint64_t floats[32];
+							if (checking) {
+								memcpy(shadow,regs().gpr,sizeof shadow);
+								memcpy(floats,regs().fpr,sizeof floats);
+							}
+							uint64_t start=sample?a64leaf::Cost::now():0;
+							tx.execute(checking?shadow:regs().gpr,
+								checking?(void*)floats:(void*)regs().fpr,args);
+							prefix=tx.n;
+							block_ops+=prefix;
+							block_loads+=tx.loads;
+							fp_transfers+=tx.fp_count;
+							if (checking) {
+								uint64_t mid=sample?a64leaf::Cost::now():0;
+								for (unsigned i=0;i<prefix;i++)
+									bi->di[i].execute(this,bi->di[i].opcode);
+								if (sample) {
+									++adaptive_trials;
+									adaptive_pauses+=tx.cost.record(mid-start,a64leaf::Cost::now()-mid);
+								}
+								if (pc()!=bi->pc+4*prefix || memcmp(shadow,regs().gpr,sizeof shadow) ||
+									memcmp(floats,regs().fpr,sizeof floats) || !tx.matches(args)) {
+									++block_errors;
+									mode=a64leaf::Off;
+								}
+							} else pc()+=4*prefix;
+						}
+					}
+				} else if (mode!=a64leaf::Off && mode!=a64leaf::Transfers && bi->size>2 && bi->di[0].opcode>>26==63 &&
 					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
 					static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
 					static thread_local a64leaf::FBlock floating[64];
@@ -863,7 +903,7 @@ void powerpc_cpu::execute(uint32 entry)
 					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
 					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))) &&
-					mode != a64leaf::Off && !is_logging() &&
+					mode != a64leaf::Off && mode!=a64leaf::Transfers && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];
 					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];

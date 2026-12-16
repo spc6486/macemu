@@ -705,3 +705,130 @@ struct PBlock {
         return ((br&2)?0:pc+4*(n-1))+disp;
     }
 };
+
+// Short, straight-line PowerPC transfers. X0 points to the GPRs, X1 to
+// raw FPR bits, and X2 to checked host pointers and guest addresses.
+// No guest pointer is embedded in a published translation.
+struct TransferBlock {
+    static constexpr unsigned limit=16;
+    struct Ref { uint8_t *ptr; Word addr; };
+    static_assert(sizeof(Ref)==16,"AArch64 transfer layout");
+    struct Access { unsigned ra,rb,bytes; Word disp; bool indexed,store; };
+    struct Args {
+        Ref refs[limit];
+        // Verification maps stores and reads on the same page to one copy.
+        uint8_t *original[limit];
+    };
+    Word ops[limit]={};
+    Access access[limit]={};
+    Page page;
+    Cost cost;
+    unsigned n=0,hits=0,misses=0,fp_count=0,loads=0;
+    static bool fp(Word op) {
+        unsigned k=op>>26;
+        if (k==31) {
+            unsigned xo=op&2047;
+            return xo==1198 || xo==1262 || xo==1454 || xo==1518;
+        }
+        return k==50 || k==51 || k==54 || k==55;
+    }
+    static bool entry(Word op,Word next) {
+        return fp(op) || ((op>>26==32 || op>>26==33) && fp(next));
+    }
+    bool decode(Word op,Word &dirty) {
+        unsigned k=op>>26,d=(op>>21)&31,a=(op>>16)&31,b=(op>>11)&31;
+        bool floating=fp(op),idx=k==31;
+        if (!floating && k!=32 && k!=33 && k!=34 && k!=36) return false;
+        bool update=idx?(op&64):(k&1);
+        bool store=idx?(op&256):(k==36 || k==54 || k==55);
+        if (update && (!a || (!floating && a==d))) return false;
+        // Preflight addresses must depend only on the original inputs.
+        if ((a && (dirty&(Word(1)<<a))) || (idx && (dirty&(Word(1)<<b)))) return false;
+        access[n]={a,b,floating?8u:k==34?1u:4u,Word(int16_t(op)),idx,store};
+        if (update) dirty|=Word(1)<<a;
+        if (!store && !floating) dirty|=Word(1)<<d;
+        fp_count+=floating;
+        loads+=!store;
+        return true;
+    }
+    bool compile() {
+        Word *start=page.begin(256);
+        if (!start) return false;
+        Writer w(start);
+        for (unsigned i=0;i<n;i++) {
+            Word op=ops[i], d=(op>>21)&31;
+            const Access &r=access[i];
+            *w.p++=0xf9400043|(i<<11); // ldr x3,[x2,#16*i]
+            bool wide=r.bytes==8;
+            Word src=(wide?0xf9400024:0xb9400004)|(d<<10);
+            Word mem=wide?0xf9400064:r.bytes==1?0x39400064:0xb9400064;
+            *w.p++=r.store?src:mem;
+            if (r.bytes!=1) *w.p++=wide?0xdac00c84:0x5ac00884;
+            *w.p++=(r.store?mem:src)&~0x400000u; // corresponding STR
+            if (r.indexed?(op&64):((op>>26)&1)) {
+                *w.p++=0xb9400844|(i<<12);
+                w.save(4,r.ra);
+            }
+        }
+        *w.p++=ret;
+        return page.seal(w.p);
+    }
+    template<class D> bool ready(const D *di,unsigned size) {
+        if (page.failed || size<3) return false;
+        if (n) {
+            bool same=size>n;
+            for (unsigned i=0;same && i<n;i++) same=di[i].opcode==ops[i];
+            if (!same) {
+                if (++misses>=8192) n=hits=misses=0;
+                return false;
+            }
+            misses=0;
+            return true;
+        }
+        if (++hits<32) return false;
+        hits=fp_count=loads=0;
+        cost=Cost{};
+        Word dirty=0;
+        while (n<limit && n+1<size && decode(di[n].opcode,dirty)) {
+            ops[n]=di[n].opcode;
+            ++n;
+        }
+        if (n<2 || !fp_count) { n=0;return false; }
+        return compile();
+    }
+    bool prepare(Args &args,const Word *regs,uint8_t *host,Word base,Word size,
+                 const Word *decoded,bool checking) const {
+        if (!host || !decoded || (base&4095) || (size&4095) || size<=4096 ||
+            base>~Word(0)-(size-1)) return false;
+        for (unsigned i=0;i<n;i++) {
+            const Access &r=access[i];
+            Word addr=(r.ra?regs[r.ra]:0)+(r.indexed?regs[r.rb]:r.disp);
+            Word off=addr-base;
+            if (off<4096 || off>=size || (off&(r.bytes-1))) return false;
+            if (r.store && (decoded[addr>>17]&(Word(1)<<((addr>>12)&31)))) return false;
+            args.refs[i]={host+off,addr};
+        }
+        if (checking) {
+            static thread_local uint8_t mirror[limit][4096];
+            for (unsigned i=0;i<n;i++) args.original[i]=args.refs[i].ptr;
+            for (unsigned i=0;i<n;i++) {
+                Ref &r=args.refs[i];
+                if (!access[i].store || r.ptr!=args.original[i]) continue;
+                memcpy(mirror[i],r.ptr-(r.addr&4095),4096);
+                for (unsigned j=0;j<n;j++)
+                    if ((args.refs[j].addr>>12)==(r.addr>>12))
+                        args.refs[j].ptr=mirror[i]+(args.refs[j].addr&4095);
+            }
+        }
+        return true;
+    }
+    void execute(Word *file,void *fpr,Args &args) const {
+        reinterpret_cast<void(*)(Word*,void*,Ref*)>(page.code)(file,fpr,args.refs);
+    }
+    bool matches(const Args &args) const {
+        for (unsigned i=0;i<n;i++)
+            if (access[i].store && memcmp(args.original[i],args.refs[i].ptr,access[i].bytes))
+                return false;
+        return true;
+    }
+};

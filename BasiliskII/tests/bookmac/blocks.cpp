@@ -349,6 +349,37 @@ int main() {
         for (int i=0;i<32;i++) hazard.ready(code,6);
         assert(!hazard.counted_store);
     }
+    static Word pages[32768]={};
+    static uint8_t mem[8192]={};
+    uint64_t floats[32]={};
+    TransferBlock::Args args;
+    for (bool idx: {false,true}) {
+        Insn code[]={{idx?0x7c642deeu:0xdc640008u}, // stfdu[x] f3,8(r4)
+                     {idx?0x7cc72ceeu:0xccc70008u},{0x48000004}};
+        TransferBlock tx;
+        for(int i=0;i<32;i++) tx.ready(code,3);
+        assert(tx.n==2 && tx.fp_count==2);
+        for (unsigned j=0;j<10000;j++) {
+            g[4]=g[7]=4096;g[5]=8;
+            floats[3]=j?uint64_t(rand())<<32|rand():0x7ff0000000000001ull;
+            assert(tx.prepare(args,g,mem,0,sizeof mem,pages,j%2));
+            tx.execute(g,floats,args);
+            assert(g[4]==4104 && g[7]==4104 && floats[6]==floats[3]);
+            if (j%2) {
+                assert(!tx.matches(args));
+                memcpy(mem+4104,args.refs[0].ptr,8);
+                assert(tx.matches(args));
+            }
+            for (int k=0;k<8;k++) assert(mem[4104+k]==uint8_t(floats[3]>>(56-8*k)));
+        }
+        g[7]=8184;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        g[7]=4097;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        g[7]=4096;pages[0]=2;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        pages[0]=0;
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
