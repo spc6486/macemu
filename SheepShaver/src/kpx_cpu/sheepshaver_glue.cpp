@@ -954,6 +954,9 @@ void TriggerInterrupt(void)
 #endif
 }
 
+#include "native_return.h"
+unsigned long native_return_repairs;
+
 void HandleInterrupt(powerpc_registers *r)
 {
 #ifdef USE_SDL_VIDEO
@@ -983,6 +986,7 @@ void HandleInterrupt(powerpc_registers *r)
 		// 68k emulator inactive, in nanokernel?
 		if (r->gpr[1] != KernelDataAddr) {
 
+			const uint32 saved_context = ReadMacInt32(KERNEL_DATA_BASE + 0x660);
 			// Prepare for 68k interrupt level 1
 			WriteMacInt16(ReadMacInt32(KERNEL_DATA_BASE + 0x67c), 1);
 			WriteMacInt32(ReadMacInt32(KERNEL_DATA_BASE + 0x658) + 0xdc,
@@ -995,6 +999,20 @@ void HandleInterrupt(powerpc_registers *r)
 				ppc_cpu->interrupt(ROMBase + 0x312b1c);
 			else
 				ppc_cpu->interrupt(ROMBase + 0x312a3c);
+
+			// The CPU caller restores the interrupted PPC register file.
+			// A stale 68K context here sends the next mixed-mode trap
+			// down the ROM fatal path. Restore only its matching mode
+			// and context word. Leave queued IRQs and nesting alone.
+			if (ROMType != ROMTYPE_NEWWORLD && stale_native_return(
+					ReadMacInt32(ROMBase + 0x312a70), saved_context,
+					ReadMacInt32(KERNEL_DATA_BASE + 0x660),
+					ReadMacInt32(XLM_RUN_MODE) == MODE_68K,
+					ReadMacInt32(XLM_IRQ_NEST))) {
+				WriteMacInt32(KERNEL_DATA_BASE + 0x660, saved_context);
+				WriteMacInt32(XLM_RUN_MODE, MODE_NATIVE);
+				++native_return_repairs;
+			}
 		}
 		break;
 #endif
