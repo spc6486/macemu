@@ -904,8 +904,11 @@ void powerpc_cpu::execute(uint32 entry)
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))))) &&
 					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
-					static thread_local a64leaf::PBlock blocks[256];
-					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];
+					// Keep raster prefixes out of the legacy cache so verifier and
+					// isolated runs see the same raster collisions.
+					static thread_local a64leaf::PBlock blocks[512];
+					unsigned slot=((pc()>>2)^(pc()>>10))&255;
+					auto &block=blocks[slot+(raster?256:0)];
 					if (block.ready(bi->di,bi->size,raster) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
 						bool sample=mode==a64leaf::Adaptive && block.cost.trial();
 						bool checking=sample || mode==a64leaf::Verify;

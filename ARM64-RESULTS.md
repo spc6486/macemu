@@ -258,3 +258,37 @@ was 11.41% and 0.73% for Basilisk II Doom II and Duke 3D, and 0.057% and
 translated stores. There were no counted branches, chained instructions
 or floating-point chains in those final game windows. There is no evidence
 yet of a sustained game throughput or energy improvement. Keep JIT opt-in.
+
+### SheepShaver transfer and rendering experiments, 2026-12-16
+
+Each step ran on BookMac with a disposable guest, the Doom II demo and
+a Duke 3D recording. Frame captures confirmed gameplay. Use the counting
+build and compute coverage from deltas of block_ops / guest_executed.
+The verifier includes older blocks and commits interpreter results.
+The isolated transfers mode commits only the new native paths.
+
+* Double transfers ran in both games. The isolated samples included 101
+  transfers in Doom and 12,880 and 24,296 in two Duke runs.
+* Adding stack setup and register saves brought isolated coverage to
+  16.23% in Doom and 0.42% in Duke in short samples.
+* Shifted lookups and pixel packing reached Duke. Doom needed ADDC with
+  staged XER carry. Two Doom verifier samples missed the rendering prefix
+  until it had separate cache slots from the older blocks.
+
+| Final sample | Seconds | Coverage | Rendering prefix instructions | Double transfers |
+|---|---:|---:|---:|---:|
+| Doom II verify | 3.01 | 12.63% | 5,536,590 | 0 |
+| Doom II transfers | 5.01 | 17.33% | 9,053,970 | 0 |
+| Duke 3D verify | 7.01 | 8.55% | 48,474,128 | 26,314 |
+| Duke 3D transfers | 7.01 | 8.17% | 55,335,338 | 36,636 |
+
+Both final verifier runs had zero mismatches. All four runs had zero
+audio underruns and clean exits. The thermal soft limit was active.
+These samples establish coverage only. They cannot establish a speedup,
+energy savings or prolonged stability.
+
+Duke stopped progressing twice in three early combined native attempts,
+then once with isolated rendering before the carry change. Guest ticks
+and audio callbacks continued. The interpreter control and isolated retry
+both finished. No root cause was established. Retain opt-in status and
+test repeated matched replays with independent guest progress checks.
