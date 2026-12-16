@@ -284,7 +284,14 @@ struct PBlock {
     unsigned n=0, hits=0;
     unsigned loads=0;
     bool stable_address=false;
-    bool branch=false;
+    bool branch=false, conditional=false;
+    static Word branch_target(Word pc,Word op,Word &ctr,Word cr,Word &lr) {
+        unsigned bo=(op>>21)&31, bi=(op>>16)&31;
+        bool count=(bo&4) || ((--ctr!=0)!=bool(bo&2));
+        bool flag=(bo&16) || (((cr>>(31-bi))&1)==((bo>>3)&1));
+        if (op&1) lr=pc+4;
+        return count && flag ? ((op&2)?0:pc)+Word(int16_t(op&0xfffc)) : pc+4;
+    }
     Page page;
     unsigned misses=0;
     bool miss() {
@@ -389,7 +396,7 @@ struct PBlock {
             }
         }
         unsigned a=(ops[0]>>16)&31, b=(ops[0]>>11)&31;
-        stable_address=!guarded && loads && (!a || !(w.dirty&(Word(1)<<a))) &&
+        stable_address=!conditional && !guarded && loads && (!a || !(w.dirty&(Word(1)<<a))) &&
                        (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
         w.flush();
         if (guarded) w.constant(0,1);
@@ -411,12 +418,14 @@ struct PBlock {
             return true;
         }
         if (++hits<32) return false;
-        hits=loads=store_width=0; guarded=arithmetic_entry(di[0].opcode);
+        hits=loads=store_width=0; conditional=false; guarded=arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
         for (unsigned i=0;i<size && i<=limit;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
-            if (i && k==18 && i+1==size) { branch=true; n++; break; }
+            if (i && (k==18 || k==16) && i+1==size) {
+                branch=true; conditional=k==16; n++; break;
+            }
             if (store_width || i==limit || i+1==size) break;
             touched|=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
             if (k==31) touched|=Word(1)<<((op>>11)&31);
@@ -450,8 +459,10 @@ struct PBlock {
         reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);
     }
     Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,
-             bool &ok,const uint8_t **validated=nullptr, Store *pending=nullptr) {
+             bool &ok,const uint8_t **validated=nullptr, Store *pending=nullptr,
+             Word *counter=nullptr,Word cr=0) {
         ok=false;
+        if (conditional && !counter) return pc;
         const uint8_t *data=nullptr;
         Word op=ops[0];
         if (!guarded && load_op(op)) {
@@ -479,6 +490,7 @@ struct PBlock {
         ok=true;
         if (!branch) return pc+4*n;
         Word br=ops[n-1], disp=br&0x03fffffc;
+        if (conditional) return branch_target(pc+4*(n-1),br,*counter,cr,link);
         if (disp&0x02000000) disp|=0xfc000000;
         if (br&1) link=pc+4*n;
         return ((br&2)?0:pc+4*(n-1))+disp;

@@ -799,7 +799,7 @@ void powerpc_cpu::execute(uint32 entry)
 					static thread_local a64leaf::PBlock blocks[256];
 					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];
 					if (block.ready(bi->di,bi->size)) {
-						uint32 shadow[32], *file=regs().gpr, link=lr();
+						uint32 shadow[32], *file=regs().gpr, link=lr(), count=ctr();
 						if (mode==a64leaf::Verify) {
 							memcpy(shadow,file,sizeof(shadow));
 							file=shadow;
@@ -807,7 +807,7 @@ void powerpc_cpu::execute(uint32 entry)
 						bool ok;
 						const uint8 *validated=nullptr;
 						a64leaf::PBlock::Store store{};
-                        uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store);
+                        uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0);
 						if (ok) {
 							prefix=block.n;
 							block_ops+=prefix;
@@ -815,7 +815,7 @@ void powerpc_cpu::execute(uint32 entry)
 							if (mode==a64leaf::Verify) {
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);
-								if (pc()!=next || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
+								if (pc()!=next || count!=ctr() || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
                                     (block.store_width && !store.matches(RAMBaseHost,block.store_width))) {
 									++block_errors;
 									mode=a64leaf::Off;
@@ -824,6 +824,7 @@ void powerpc_cpu::execute(uint32 entry)
 								if (block.store_width) store.commit(RAMBaseHost,block.store_width);
                                 pc()=next;
                                 lr()=link;
+                                if (block.conditional) ctr()=count;
 								// Only re-enter a complete store-free direct self-loop.
 								// Address inputs, PC and LR remain invariant. Read RAM
 								// anew and yield to every pending interrupt or invalidation.

@@ -247,6 +247,23 @@ int main() {
             assert(g[3]==555 && g[7]==4096);
         }
     }
+    for (Word bo: {0u,2u,4u,8u,10u,12u,16u,18u,20u}) {
+        for (unsigned bi=0;bi<32;bi++) for (Word mode=0;mode<4;mode++) {
+            Word br=0x4000fff8|(bo<<21)|(bi<<16)|mode;
+            Insn ops[]={{0x7c64282e},{0x38c30001},{br}};
+            PBlock branch;
+            for(int i=0;i<32;i++) branch.ready(ops,3);
+            assert(branch.conditional && !branch.stable_address);
+            for (Word c: {0u,1u,2u}) for (Word flag: {0u,1u}) {
+                g[4]=4096;g[5]=0;
+                Word count=c, link=999;
+                Word next=branch.run(100,g,link,ram,0,sizeof ram,ok,nullptr,nullptr,&count,flag<<(31-bi));
+                bool take=((bo&4) || (bo&2?c==1:c!=1)) && ((bo&16) || (bo&8?flag:!flag));
+                assert(ok && next==(take?(mode&2?Word(-8):100u):112u));
+                assert(count==(bo&4?c:c-1) && link==(mode&1?112u:999u));
+            }
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
