@@ -644,7 +644,9 @@ void powerpc_cpu::execute(uint32 entry)
 	// lwzx / add / xor / mullw / addi / b start
 	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
 	for (unsigned i=0;i<6;i++) {
-		uint32 be=__builtin_bswap32(loop[i]);
+		// LWZX, two RLWINM / RLWIMI pairs, B
+        const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
+        uint32 be=__builtin_bswap32(bench.rotate?pack[i]:loop[i]);
 		memcpy(RAMBaseHost+65536+i*4,&be,4);
 	}
 	regs().gpr[4]=RAMBase+8188;
@@ -779,7 +781,7 @@ void powerpc_cpu::execute(uint32 entry)
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
 				if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
-					bi->di[1].opcode>>26==32) ||
+					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
 					a64leaf::PBlock::indexed(bi->di[0].opcode)) &&
 					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {

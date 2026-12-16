@@ -1569,7 +1569,11 @@ void m68k_do_execute (void)
     // move.l -4(a0,d2.l),d0 / add.l d0,d1 / eor.l d2,d1 /
     // swap d1 twice / tst.l d0 / bne.s start
     const uint16 loop[]={0x2030,0x28fc,0xd280,0xb581,0x4841,0x4841,0x4a80,0x66f0};
-    for (unsigned i=0;i<8;i++) WriteMacInt16(bench.start_pc+2*i,loop[i]);
+    // Two ROL.L / MOVE.B pairs, TST.L D4, BNE.S
+    const uint16 pack[]={0xe199,0x1204,0xe199,0x1204,0x4a84,0x66f4};
+    regs.regs[4]=bench.input;
+    for (unsigned i=0;i<(bench.rotate?6u:8u);i++)
+        WriteMacInt16(bench.start_pc+2*i,bench.rotate?pack[i]:loop[i]);
     regs.regs[8]=RAMBaseMac+8192;
     regs.regs[1]=0;
     regs.regs[2]=4;
@@ -1616,7 +1620,7 @@ void m68k_do_execute (void)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
 	// Probe CMP.L, TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
 	// Duke's inner loop even when it did not find a native operation.
-	if (a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
+	if (a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&

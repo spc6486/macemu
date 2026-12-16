@@ -139,6 +139,63 @@ int main() {
             assert(half.run(100,g,lr,ram,0,sizeof ram,ok)==100 && !ok && g[4]==4096);
         }
     }
+    for (unsigned length=1;length<=5;length++) {
+        MBlock pack;
+        unsigned ops[10]={};
+        for (unsigned i=0;i<length;i++) {
+            ops[i*2]=0xe19a;
+            ops[i*2+1]=0x1404+i%2;
+        }
+        auto read=[&](unsigned i){ assert(i<10); return ops[i]; };
+        for (int i=0;i<32;i++) pack.ready(read);
+        assert(pack.n==2*length);
+        for (unsigned j=0;j<20000;j++) {
+            Word v=f[2]=rand(), x=1, vc=3;
+            f[4]=rand(); f[5]=rand();
+            for (unsigned i=0;i<length;i++) v=v<<8|(f[4+i%2]&255);
+            assert(pack.run(f,nullptr,nz,&x,&vc)==4*length);
+            assert(f[2]==v && nz==Word(int8_t(v)) && x==1 && !vc);
+        }
+        ops[1]=0x1402;
+        assert(!pack.ready(read));
+    }
+    for (unsigned branch: {0x6606u,0x67f8u}) {
+        MBlock packed;
+        unsigned ops[]={0xe199,0x1204,0xe199,0x1204,0x4a85,branch};
+        for (int i=0;i<32;i++) packed.ready([&](unsigned j){return ops[j];});
+        assert(packed.n==6);
+        for (Word t: {0u,1u,0x80000000u}) {
+            f[5]=t;f[4]=0xdf;f[1]=0x12345678;
+            Word delta=packed.run(f,nullptr,nz);
+            assert(f[1]==0x5678dfdf && nz==t);
+            assert(delta==12+((branch==0x6606?!!t:!t)?int8_t(branch):0));
+        }
+    }
+    for (Word k: {20u,21u}) for (unsigned j=0;j<1024;j++) {
+        unsigned mb=j>>5, me=j&31, shift=rand()&31, src=j&1?3:6;
+        Word op=k<<26|src<<21|6<<16|shift<<11|mb<<6|me<<1;
+        Insn seq[]={{0x7c64282e},{op},{0x48000004}};
+        PBlock rot;
+        for (int i=0;i<32;i++) rot.ready(seq,3);
+        assert(rot.n==3);
+        Word mask=0;
+        for (unsigned i=mb;;i=(i+1)%32) {
+            mask|=Word(1)<<(31-i);
+            if (i==me) break;
+        }
+        for (int i=0;i<32;i++) {
+            Word a=rand(), b=g[6]=rand(), v=src==3?a:b;
+            for (int t=0;t<4;t++) ram[4096+t]=a>>(24-8*t);
+            g[4]=4096;g[5]=0;
+            Word r=(v<<shift)|(v>>((32-shift)&31));
+            assert(rot.run(100,g,lr,ram,0,sizeof ram,ok)==112 && ok);
+            assert(g[6]==((r&mask)|(k==20?b&~mask:0)));
+        }
+        seq[1].opcode|=1;
+        assert(!rot.ready(seq,3));
+        PBlock record;
+        for (int i=0;i<32;i++) assert(!record.ready(seq,3));
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

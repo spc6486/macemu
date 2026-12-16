@@ -11,6 +11,7 @@
 struct FixedWork {
     static constexpr unsigned rounds=2000000, warm=50000;
     static constexpr uint32_t input=0x13579bdf;
+    const bool rotate=getenv("MACEMU_BENCH_ROTATE")!=nullptr;
     unsigned completed=0;
     uint32_t start_pc;
     unsigned long baseline=0;
@@ -46,6 +47,11 @@ struct FixedWork {
         cpu=ns(CLOCK_THREAD_CPUTIME_ID)-cpu;
         uint32_t ref=0;
         for (unsigned i=0;i<completed;i++) {
+            if (rotate) {
+                ref=(ref<<8)|(input&255);
+                ref=(ref<<8)|(input&255);
+                continue;
+            }
 #ifdef SHEEPSHAVER
             ref=((ref+input)^4u)*3u+1;
 #else

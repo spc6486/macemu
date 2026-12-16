@@ -65,6 +65,32 @@ struct MBlock {
     bool extended=false, arithmetic=false;
     static bool cmp(unsigned op) { return (op&0xf1f8)==0xb080; }
     bool comparison=false;
+    static bool rotate(unsigned op) { return (op&0xfff8)==0xe198; }
+    // ROL.L #8,Dn followed by MOVE.B Dm,Dn discards the rotated byte
+    // and defines all flags except X. Stop before the first unrelated op.
+    bool pack_pairs(unsigned pairs) {
+        Word *start=page.begin(64);
+        if (!start) return false;
+        Writer w(start);
+        for (unsigned i=0;i<pairs;i+=2) {
+            unsigned dn=words[i]&7, dm=words[i+1]&7;
+            unsigned dst=w.reg(dn), src=w.reg(dm);
+            *w.p++=0x53001c0f|(src<<5); // uxtb w15,src
+            *w.p++=0x2a002000|(dst<<16)|(15<<5)|w.output(dn); // orr dst,w15,dst,lsl #8
+        }
+        if (pairs+2==n) w.copy(15,w.reg(words[pairs]&7)); // TST.L
+        else *w.p++=0x13001def; // sxtb w15,w15
+        w.flush();
+        if (pairs<n) {
+            unsigned branch=words[n-1];
+            w.finish(2*n,Word(int8_t(branch)),(branch>>8)==0x67?0:1,false);
+        } else {
+            *w.p++=0xb900004f;
+            w.constant(0,2*n);
+            *w.p++=ret;
+        }
+        return page.seal(w.p);
+    }
     unsigned count() const { return n-unsigned(extended); }
     static bool indexed(unsigned op) {
         return (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
@@ -162,6 +188,30 @@ struct MBlock {
         }
         if (++hits<32 || page.failed) return false;
         hits=0; base=-1; extended=arithmetic=comparison=false;
+        if (rotate(read(0))) {
+            for (unsigned i=0;i+1<limit;i+=2) {
+                unsigned a=read(i);
+                if (!rotate(a)) break;
+                unsigned b=read(i+1);
+                // Aliasing reads the rotated value, so leave it interpreted.
+                if ((b&0xf1f8)!=0x1000 ||
+                    ((b>>9)&7)!=(a&7) || (b&7)==(a&7)) break;
+                words[i]=a; words[i+1]=b;
+                n+=2;
+            }
+            if (!n) return false;
+            unsigned pairs=n;
+            if (n<limit) {
+                unsigned last=read(n);
+                bool test=(last&0xfff8)==0x4a80;
+                unsigned branch=test?read(n+1):last;
+                if ((branch&0xfe00)==0x6600 && (branch&255) && !(branch&1)) {
+                    if (test) words[n++]=last;
+                    words[n++]=branch;
+                }
+            }
+            return pack_pairs(pairs);
+        }
         for (unsigned i=0;i<limit;i++) {
             unsigned op=words[i]=read(i);
             if (i && (op>>12)==6 && ((op>>8)&15)>=2 && (op&255) && !(op&1)) {
@@ -216,6 +266,9 @@ struct PBlock {
     static bool indexed(Word op) { return op>>26==31 && ((op&2047)==174 || (op&2047)==46 || half_load(op)); }
     static bool half_load(Word op) { return (op&2047)==558 || (op&2047)==686; }
     static bool byte_load(Word op) { return indexed(op) && (op&2047)==174; }
+    static bool rotate(Word op) {
+        return !(op&1) && (op>>26==20 || op>>26==21);
+    }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
     bool compile() {
         Word *start=page.begin(128);
@@ -230,6 +283,21 @@ struct PBlock {
                 if ((op&2047)==686) *w.p++=0x13003c00|(out<<5)|out; // sxth
             } else if (k==32 || (indexed(op) && !byte_load(op))) w.read_be(w.output(d),i);
             else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
+            else if (rotate(op)) {
+                // PPC bit zero is the MSB. MB > ME wraps around both ends.
+                unsigned mb=(op>>6)&31, me=(op>>1)&31;
+                Word hi=~Word(0)>>mb, lo=~Word(0)<<(31-me);
+                Word mask=mb<=me ? hi&lo : hi|lo;
+                unsigned src=w.reg(d);
+                unsigned dst=w.reg(a,k==20);
+                *w.p++=0x1380000f|(src<<16)|(((32-b)&31)<<10)|(src<<5); // ror
+                w.constant(16,mask);
+                *w.p++=0x0a1001ef; // and w15,w15,w16
+                if (k==20) {
+                    *w.p++=0x0a300000|(dst<<5)|dst; // bic dst,dst,w16
+                    *w.p++=0x2a0f0000|(dst<<5)|w.output(a);
+                } else w.copy(w.output(a),15);
+            }
             else if (k==31) {
                 unsigned xo=op&2047;
                 bool add=xo==532, mul=xo==470, sub=xo==80;
@@ -282,7 +350,7 @@ struct PBlock {
                 if (a && a==((op>>21)&31)) base_valid=false;
                 ++loads;
                 ++n;
-            } else if (k==14 || k==15 || k==24 || k==25 ||
+            } else if (rotate(op) || k==14 || k==15 || k==24 || k==25 ||
                 (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56))) n++;
             else break;
         }
