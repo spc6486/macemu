@@ -64,7 +64,7 @@ struct MBlock {
     int base=-1;
     bool extended=false, arithmetic=false;
     static bool cmp(unsigned op) { return (op&0xf1f8)==0xb080; }
-    bool comparison=false;
+    bool comparison=false, dbra=false;
     static bool rotate(unsigned op) { return (op&0xfff8)==0xe198; }
     // ROL.L #8,Dn followed by MOVE.B Dm,Dn discards the rotated byte
     // and defines all flags except X. Stop before the first unrelated op.
@@ -91,9 +91,9 @@ struct MBlock {
         }
         return page.seal(w.p);
     }
-    unsigned count() const { return n-unsigned(extended); }
+    unsigned count() const { return n-unsigned(extended)-unsigned(dbra); }
     static bool indexed(unsigned op) {
-        return (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
+        return (op&0xf1f8)==0x1030 || (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
     }
     static bool math(unsigned op) {
         return (op&0xf1f8)==0xd080 || (op&0xf1f8)==0x9080;
@@ -108,8 +108,17 @@ struct MBlock {
         }
         return addr;
     }
+    static bool post(unsigned op) {
+        return (op&0xf1f8)==0x1018 || (op&0xf1f8)==0x2018;
+    }
+    const uint8_t *operand(const uint8_t *host,Word start,Word size,const Word *file) const {
+        Word addr=address(file);
+        if (words[0]>>12==1)
+            return host && addr>=start && addr-start>=4096 && addr-start<size ? host+(addr-start) : nullptr;
+        return ram_word(host,start,size,addr);
+    }
     static bool memory(unsigned op) {
-        return indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
+        return post(op) || indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
     }
     static bool accepts(unsigned op) {
         return cmp(op) || math(op) || memory(op) || (op&0xf1f8)==0xc080 || (op&0xf1f8)==0x8080 ||
@@ -122,11 +131,21 @@ struct MBlock {
         Word *start=page.begin(128);
         if (!start) return false;
         Writer w(start);
-        for (unsigned i=0;i<n-1;i++) {
+        for (unsigned i=0;i<n-1-unsigned(dbra);i++) {
             unsigned op=words[i], src=op&7, dest=(op>>9)&7;
             if (memory(op)) {
                 if (indexed(op)) ++i;
-                w.read_be(15);
+                if ((op>>12)==1) {
+                    *w.p++=0x3940002f; // ldrb w15,[x1]
+                    w.reg(dest); // preserve the high 24 bits
+                    *w.p++=0x33001de0|w.output(dest); // bfi Dn,w15,#0,#8
+                    *w.p++=0x13001def; // sxtb w15,w15
+                } else w.read_be(15);
+                if (post(op)) {
+                    unsigned width=(op>>12)==2?4:src==7?2:1;
+                    unsigned r=w.reg(8+src);
+                    *w.p++=0x11000000|(width<<10)|(r<<5)|w.output(8+src);
+                }
                 if ((op>>12)==2) w.copy(w.output(dest),15);
                 continue;
             }
@@ -170,6 +189,19 @@ struct MBlock {
                 w.copy(w.output(src),15);
             }
         }
+        if (dbra) {
+            unsigned d=words[n-2]&7, r=w.reg(d);
+            *w.p++=0xb900004f; // condition codes come from the preceding op
+            *w.p++=0x53003c10|(r<<5); // uxth w16,Dn
+            *w.p++=0x71000611; // subs w17,w16,#1
+            *w.p++=0x33003e20|w.output(d); // bfi Dn,w17,#0,#16
+            w.flush();
+            w.constant(16,2*(n-1)+Word(int16_t(words[n-1])));
+            w.constant(17,2*n);
+            *w.p++=0x1a912200; // csel w0,w16,w17,cs
+            *w.p++=ret;
+            return page.seal(w.p);
+        }
         unsigned b=words[n-1];
         w.flush();
         // CMP uses subtraction flags. ARM C means no borrow.
@@ -187,7 +219,7 @@ struct MBlock {
             return !page.failed;
         }
         if (++hits<32 || page.failed) return false;
-        hits=0; base=-1; extended=arithmetic=comparison=false;
+        hits=0; base=-1; extended=arithmetic=comparison=dbra=false;
         if (rotate(read(0))) {
             for (unsigned i=0;i+1<limit;i+=2) {
                 unsigned a=read(i);
@@ -214,6 +246,14 @@ struct MBlock {
         }
         for (unsigned i=0;i<limit;i++) {
             unsigned op=words[i]=read(i);
+            if (i && (op&0xfff8)==0x51c8 && i+1<limit) {
+                if (!(extended && i==2) && (cmp(words[i-1]) || math(words[i-1]) || rotate(words[i-1])))
+                    return false;
+                if ((words[i+1]=read(i+1))&1) return false;
+                dbra=true;
+                n=i+2;
+                return compile();
+            }
             if (i && (op>>12)==6 && ((op>>8)&15)>=2 && (op&255) && !(op&1)) {
                 comparison=!(extended && i==2) && cmp(words[i-1]);
                 if (!comparison && (op&0xfe00)!=0x6600) return false;
@@ -224,7 +264,7 @@ struct MBlock {
                 return compile();
             }
             if (memory(op)) {
-                if (base>=0) return false;
+                if (base>=0 || (i && post(op))) return false;
                 base=8+(op&7);
                 if (indexed(op)) {
                     // Only a leading brief unscaled extension. No memory indirection.

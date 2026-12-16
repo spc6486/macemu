@@ -26,7 +26,7 @@ int main() {
     // CMP.L D1,D0 with each short integer condition, including overflow.
     for (unsigned cc=2;cc<16;cc++) {
         MBlock cmp;
-        unsigned code[]={0xb081,0x60fc|(cc<<8)};
+        unsigned code[10]={0xb081,0x60fc|(cc<<8)};
         for (int i=0;i<32;i++) cmp.ready([&](unsigned j){return code[j];});
         assert(cmp.n==2 && cmp.comparison);
         for (int i=0;i<50000;i++) {
@@ -263,6 +263,25 @@ int main() {
                 assert(count==(bo&4?c:c-1) && link==(mode&1?112u:999u));
             }
         }
+    }
+    for (unsigned op: {0x1018u,0x101fu,0x1030u,0x2018u}) {
+        MBlock loop;
+        unsigned code[]={op,0x51c9,0xfffc,0};
+        if(op==0x1030) { code[1]=0x2001;code[2]=0x51c9;code[3]=0xfffa; }
+        for(int i=0;i<32;i++) loop.ready([&](unsigned j){return code[j];});
+        assert(loop.dbra && loop.count()==2);
+        for(unsigned i=0;i<65536;i++) {
+            f[0]=0xabcdef01;f[1]=0x12340000|i;f[2]=0xffff;f[loop.base]=4096;
+            ram[4096]=0x80;ram[4097]=1;ram[4098]=2;ram[4099]=3;
+            Word x=1,vc=3;
+            Word next=loop.run(f,loop.operand(ram,0,sizeof ram,f),nz,&x,&vc);
+            assert(next==(i?0:2*loop.n) && f[1]==(0x12340000u|uint16_t(i-1)));
+            assert(f[0]==(op==0x2018?0x80010203u:0xabcdef80u));
+            assert(nz==(op==0x2018?0x80010203u:0xffffff80u) && x==1 && !vc);
+            assert(f[loop.base]==4096+(op==0x2018?4:op==0x101f?2:op==0x1030?0:1));
+        }
+        f[loop.base]=4095;
+        assert(!loop.operand(ram,0,sizeof ram,f));
     }
     puts("68K and PPC block tests passed");
 }

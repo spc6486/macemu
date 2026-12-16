@@ -1620,7 +1620,7 @@ void m68k_do_execute (void)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
 	// Probe CMP.L, TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
 	// Duke's inner loop even when it did not find a native operation.
-	if (a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
+	if (a64leaf::MBlock::post(cft_map(opcode)) || a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
@@ -1631,7 +1631,7 @@ void m68k_do_execute (void)
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
 			if (b.ready(fetch) && (b.base<0 ||
-				(data=a64leaf::ram_word(RAMBaseHost,RAMBaseMac,RAMSize,b.address(regs.regs))))) {
+				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
 				uint32 shadow[16], nz;
 				uint32 *file=regs.regs;
@@ -1646,7 +1646,7 @@ void m68k_do_execute (void)
 					for (unsigned i=0;i<b.n;i++) {
 						unsigned raw=cft_map(b.words[i]);
 						(*cpufunctbl[raw])(raw);
-						if (!i && b.extended) ++i;
+						if ((!i && b.extended) || (b.dbra && i==b.n-2)) ++i;
 					}
 					if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
 						GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
