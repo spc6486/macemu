@@ -23,6 +23,24 @@ int main() {
         ops[1]=0x4e75;
         assert(!b.ready(fetch));
     }
+    // CMP.L D1,D0 with each short integer condition, including overflow.
+    for (unsigned cc=2;cc<16;cc++) {
+        MBlock cmp;
+        unsigned code[]={0xb081,0x60fc|(cc<<8)};
+        for (int i=0;i<32;i++) cmp.ready([&](unsigned j){return code[j];});
+        assert(cmp.n==2 && cmp.comparison);
+        for (int i=0;i<50000;i++) {
+            Word a=f[0]=rand(), b=f[1]=(i%8)?rand():a;
+            Word x=i&1, vc;
+            Word delta=cmp.run(f,nullptr,nz,&x,&vc);
+            int64_t diff=int64_t(int32_t(a))-int32_t(b);
+            bool v=diff>INT32_MAX || diff<INT32_MIN, neg=(a-b)>>31;
+            bool take[]={false,false,a>b,a<=b,a>=b,a<b,a!=b,a==b,!v,v,!neg,neg,
+                         diff>=0,diff<0,diff>0,diff<=0};
+            assert(delta==(take[cc]?0:4) && nz==a-b && vc==2*v+(a<b));
+            assert(x==Word(i&1) && f[0]==a && f[1]==b);
+        }
+    }
     alignas(4) uint8_t ram[4100]={};
     ram[4096]=0x80; ram[4099]=1;
     for (Word offset: {0u,4092u,4097u,4100u,0xfffffffcu})
@@ -102,6 +120,23 @@ int main() {
             if (first&128) a>>=24;
             assert(group.run(100,g,lr,pair,0,sizeof pair,ok)==100 && ok);
             assert(g[3]==a && g[13]==((a+b)-(((a+b)^c)&d))*b+1);
+        }
+    }
+    for (Word xo: {558u,686u}) {
+        Insn seq[]={{0x7c642800|xo},{0x38830001},{0x48000004}};
+        PBlock half;
+        for (int i=0;i<32;i++) half.ready(seq,3);
+        assert(half.n==3 && !half.stable_address);
+        for (Word i=0;i<65536;i++) {
+            g[4]=4096; g[5]=2;
+            ram[4098]=i>>8; ram[4099]=i;
+            Word value=xo==558?i:Word(int16_t(i));
+            assert(half.run(100,g,lr,ram,0,sizeof ram,ok)==112 && ok);
+            assert(g[3]==value && g[4]==value+1);
+        }
+        for (Word offset: {1u,3u,4u}) {
+            g[4]=4096; g[5]=offset;
+            assert(half.run(100,g,lr,ram,0,sizeof ram,ok)==100 && !ok && g[4]==4096);
         }
     }
     puts("68K and PPC block tests passed");

@@ -38,9 +38,12 @@ struct Writer {
         *p++=0xb9400020|(offset<<10)|r;
         *p++=0x5ac00800|(r<<5)|r;
     }
-    void finish(unsigned count, Word disp, unsigned cond) {
+    void finish(unsigned count, Word disp, unsigned cond, bool compare) {
         *p++=0xb900004f; // str w15,[x2]
-        *p++=0x710001ff; // cmp w15,#0
+        if (compare) {
+            *p++=0xd53b4210; // mrs x16,nzcv
+            *p++=0xb9000850; // str w16,[x2,#8]
+        } else *p++=0x710001ff; // cmp w15,#0
         constant(16,count+disp);
         constant(17,count);
         *p++=0x1a910200|(cond<<12); // csel w0,w16,w17,cond
@@ -60,6 +63,8 @@ struct MBlock {
     }
     int base=-1;
     bool extended=false, arithmetic=false;
+    static bool cmp(unsigned op) { return (op&0xf1f8)==0xb080; }
+    bool comparison=false;
     unsigned count() const { return n-unsigned(extended); }
     static bool indexed(unsigned op) {
         return (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
@@ -81,7 +86,7 @@ struct MBlock {
         return indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
     }
     static bool accepts(unsigned op) {
-        return math(op) || memory(op) || (op&0xf1f8)==0xc080 || (op&0xf1f8)==0x8080 ||
+        return cmp(op) || math(op) || memory(op) || (op&0xf1f8)==0xc080 || (op&0xf1f8)==0x8080 ||
                (op&0xf1f8)==0xb180 || (op&0xf100)==0x7000 || (op&0xf1f8)==0x2000 ||
                (op&0xf1f8)==0x1000 || (op&0xfff8)==0x4840 ||
                (op&0xfff8)==0xe198 || (op&0xfff8)==0x4a80 ||
@@ -97,6 +102,11 @@ struct MBlock {
                 if (indexed(op)) ++i;
                 w.read_be(15);
                 if ((op>>12)==2) w.copy(w.output(dest),15);
+                continue;
+            }
+            if (cmp(op)) {
+                unsigned lhs=w.reg(dest), rhs=w.reg(src);
+                *w.p++=0x6b00000f|(rhs<<16)|(lhs<<5); // subs w15,Dn,Dm
                 continue;
             }
             if (math(op) || (op>>12)==8 || (op>>12)==12 || (op>>12)==11) {
@@ -136,7 +146,9 @@ struct MBlock {
         }
         unsigned b=words[n-1];
         w.flush();
-        w.finish(2*n,Word(int8_t(b)),(b>>8)==0x67?0:1);
+        // CMP uses subtraction flags. ARM C means no borrow.
+        static constexpr unsigned cond[]={0,0,8,9,2,3,1,0,7,6,5,4,10,11,12,13};
+        w.finish(2*n,Word(int8_t(b)),cond[(b>>8)&15],comparison);
         return page.seal(w.p);
     }
     // Recheck the exact guest bytes, including branch displacement. Never
@@ -149,10 +161,12 @@ struct MBlock {
             return !page.failed;
         }
         if (++hits<32 || page.failed) return false;
-        hits=0; base=-1; extended=arithmetic=false;
+        hits=0; base=-1; extended=arithmetic=comparison=false;
         for (unsigned i=0;i<limit;i++) {
             unsigned op=words[i]=read(i);
-            if (i && ((op&0xfe00)==0x6600) && (op&255) && !(op&1)) {
+            if (i && (op>>12)==6 && ((op>>8)&15)>=2 && (op&255) && !(op&1)) {
+                comparison=!(extended && i==2) && cmp(words[i-1]);
+                if (!comparison && (op&0xfe00)!=0x6600) return false;
                 // ROL sets carry. Only allow it before a flag-defining op.
                 if (!(extended && i==2) &&
                     ((words[i-1]&0xfff8)==0xe198 || math(words[i-1]))) return false;
@@ -174,10 +188,12 @@ struct MBlock {
         }
         return false;
     }
-    Word run(Word *file,const void *data,Word &nz, Word *extend=nullptr) {
-        Word result[2]={};
+    Word run(Word *file,const void *data,Word &nz, Word *extend=nullptr, Word *flags=nullptr) {
+        Word result[3]={};
         Word delta=reinterpret_cast<Word(*)(Word*,const void*,Word*)>(page.code)(file,data,result);
         nz=result[0];
+        // Return 68K V:C in bits 1:0. CMP leaves X alone.
+        if (flags) *flags=comparison ? (((result[2]>>27)&2)|(((result[2]>>29)&1)^1)) : 0;
         if (extend && arithmetic) *extend=result[1];
         return delta;
     }
@@ -197,7 +213,8 @@ struct PBlock {
         if (++misses==8192) { n=hits=misses=0; branch=false; }
         return false;
     }
-    static bool indexed(Word op) { return op>>26==31 && ((op&2047)==174 || (op&2047)==46); }
+    static bool indexed(Word op) { return op>>26==31 && ((op&2047)==174 || (op&2047)==46 || half_load(op)); }
+    static bool half_load(Word op) { return (op&2047)==558 || (op&2047)==686; }
     static bool byte_load(Word op) { return indexed(op) && (op&2047)==174; }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
     bool compile() {
@@ -206,7 +223,12 @@ struct PBlock {
         Writer w(start);
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
-            if (k==32 || (indexed(op) && !byte_load(op))) w.read_be(w.output(d),i);
+            if (indexed(op) && half_load(op)) {
+                unsigned out=w.output(d);
+                *w.p++=0x79400020|out; // ldrh
+                *w.p++=0x5ac00400|(out<<5)|out; // rev16
+                if ((op&2047)==686) *w.p++=0x13003c00|(out<<5)|out; // sxth
+            } else if (k==32 || (indexed(op) && !byte_load(op))) w.read_be(w.output(d),i);
             else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
             else if (k==31) {
                 unsigned xo=op&2047;
@@ -279,7 +301,7 @@ struct PBlock {
             unsigned a=(op>>16)&31;
             Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
             data=ram_word(host,base,size,addr&~Word(3));
-            if (!data || (!byte_load(op) && (addr&3))) return pc;
+            if (!data || (!byte_load(op) && (addr&(indexed(op) && half_load(op)?1:3)))) return pc;
             if (loads>1) {
                 Word last=addr+4*(loads-1);
                 if (last<addr || !ram_word(host,base,size,last)) return pc;

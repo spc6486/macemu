@@ -1614,9 +1614,9 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	// Probe TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
+	// Probe CMP.L, TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
 	// Duke's inner loop even when it did not find a native operation.
-	if ((cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
+	if (a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && !regs.spcflags && !regs.t1 && !regs.t0 &&
@@ -1635,8 +1635,8 @@ void m68k_do_execute (void)
 					memcpy(shadow,file,sizeof(shadow));
 					file=shadow;
 				}
-				uint32 x=GET_XFLG();
-				const uint32 target=pc+b.run(file,data,nz,&x);
+				uint32 x=GET_XFLG(), vc;
+				const uint32 target=pc+b.run(file,data,nz,&x,&vc);
 				block_ops+=b.count();
 				if (mode==a64leaf::Verify) {
 					for (unsigned i=0;i<b.n;i++) {
@@ -1646,7 +1646,7 @@ void m68k_do_execute (void)
 					}
 					if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
 						GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
-						GET_XFLG()!=x || GET_VFLG() || GET_CFLG()) {
+						GET_XFLG()!=x || GET_VFLG()!=(vc>>1) || GET_CFLG()!=(vc&1)) {
 						++block_errors;
 						mode=a64leaf::Off;
 					}
@@ -1654,8 +1654,8 @@ void m68k_do_execute (void)
 					SET_XFLG(x);
 					SET_NFLG(nz>>31);
 					SET_ZFLG(!nz);
-					SET_VFLG(0);
-					SET_CFLG(0);
+					SET_VFLG(vc>>1);
+					SET_CFLG(vc&1);
 					m68k_setpc(target);
 				}
 				emulated_ticks+=b.count()-1;

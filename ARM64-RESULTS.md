@@ -116,3 +116,44 @@ progress and audio together on a stall. For speed, target longer decoded
 blocks with one cheap dispatch and keep the present guards. Require a
 fixed-work improvement, repeated cool runs and longer audio, serial,
 restart and self-modifying-code checks before enabling native execution.
+
+### BookMac follow-up, 2026-12-16
+
+The Duke stall reproduced with translation disabled. The native interrupt
+returned to restored PPC registers with the guest still in 68K mode and
+the context at kernel data +0x660 changed from 6 to 0xff800007. A mixed
+mode trap then reached the ROM loop at +0x310eac, LR +0x312a74. The guest
+clock stopped and audio underruns accumulated. The reason for the early
+return is still unknown. The earlier Doom display stall had advancing
+ticks and remains open.
+
+The guard in native_return.h requires the observed Old World instruction,
+mode, context transition and zero nesting. It restores the saved context
+and native mode, leaving queued IRQs intact. Injecting the stale state at
+native return 850 reproduced the freeze with the guard disabled. With
+the guard enabled, three Duke runs repaired 44, 45 and 45 injected returns.
+Eight Duke and two Doom runs without injection plus six counter-enabled
+Duke runs exited cleanly with zero measured underruns and no observed
+natural repair. These tests used the timing-enabled experimental branch
+with translation off, temporary System 7.5.5 copies and read-only games.
+They do not qualify a production build.
+
+The 68K translator now handles CMP.L Dm,Dn followed by all 14 short
+conditional branches, preserving X and converting ARM carry to borrow.
+PPC adds aligned LHZX and LHAX in guarded RAM. No guest stores were added.
+Both bookmac test suites passed on AArch64, including 700,000 comparison
+cases and all 65,536 halfword values for each load.
+
+| Demo | Verified guest instructions | Native guest instructions |
+| --- | ---: | ---: |
+| Basilisk II Duke 3D | 3,493,540 | 4,680,348 |
+| Basilisk II Doom II | 7,623,082 | 20,569,688 |
+| SheepShaver Duke 3D | 33,395 | 91,817 |
+| SheepShaver Doom II | 85,254 | 85,374 |
+
+Counts are deltas across all translated blocks in 14 s Duke and 7 s Doom
+samples. They do not isolate the new opcodes. Verification reported zero
+divergences. All eight runs showed moving gameplay, zero measured audio
+underruns and clean exits. All except native Basilisk II Doom showed the
+thermal soft limit during sampling. Do not infer speed or energy savings
+from these counts. Keep translation opt-in and separate from production.
