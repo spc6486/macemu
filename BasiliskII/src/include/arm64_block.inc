@@ -52,7 +52,32 @@ struct Writer {
     }
 };
 
+// Sample matched native and interpreter executions on the same inputs.
+// The interpreter owns guest state during each trial. Skip slow slots for
+// a finite interval and retrain after replacement or a changed workload.
+struct Cost {
+    unsigned calls=0, pairs=0, slow=0, skip=0;
+    bool allowed() {
+        if (!skip) return true;
+        --skip; return false;
+    }
+    bool trial() { return (++calls&1023)==0; }
+    static uint64_t now() {
+        uint64_t v;
+        asm volatile("isb; mrs %0,cntvct_el0" : "=r"(v) :: "memory");
+        return v;
+    }
+    bool record(uint64_t native,uint64_t reference) {
+        if (!native || !reference) return false;
+        slow+=native>reference+reference/8;
+        if (++pairs<16) return false;
+        if (slow>=12) skip=65536;
+        slow=pairs=0;
+        return skip!=0;
+    }
+};
 struct MBlock {
+    Cost cost;
     static constexpr unsigned limit=10;
     unsigned n=0, hits=0;
     uint16_t words[limit]={};
@@ -70,6 +95,7 @@ struct MBlock {
     // ROL.L #8,Dn followed by MOVE.B Dm,Dn discards the rotated byte
     // and defines all flags except X. Stop before the first unrelated op.
     bool pack_pairs(unsigned pairs) {
+        cost=Cost{};
         Word *start=page.begin(64);
         if (!start) return false;
         Writer w(start);
@@ -129,6 +155,7 @@ struct MBlock {
                (op&0xfff8)==0x4a40 || (op&0xfff8)==0x4a00;
     }
     bool compile() {
+        cost=Cost{};
         Word *start=page.begin(128);
         if (!start) return false;
         Writer w(start);
@@ -293,6 +320,7 @@ struct MBlock {
 // Double precision register chains. At most one arithmetic instruction,
 // in first position, followed by bit-preserving moves and sign operations.
 struct FBlock {
+    Cost cost;
     Page page;
     unsigned n=0,hits=0;
     Word ops[8]={};
@@ -369,6 +397,7 @@ struct FBlock {
 // Translate up to twelve operations and optionally consume a direct branch.
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
+    Cost cost;
     static constexpr unsigned limit=12;
     Word ops[limit+1]={};
     struct Store {
@@ -568,7 +597,8 @@ struct PBlock {
             return true;
         }
         if (++hits<32) return false;
-        hits=loads=store_width=0; conditional=false; guarded=arithmetic_entry(di[0].opcode);
+        cost=Cost{};
+        hits=loads=store_width=0; branch=conditional=false; guarded=arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
         for (unsigned i=0;i<size && i<=limit;i++) {

@@ -58,6 +58,7 @@ static void profile_guest(unsigned key, unsigned family)
 #endif
 #ifdef MACEMU_ARM64_LEAF
 unsigned long block_ops, block_errors, block_loads;
+unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
 #endif
 #include "main.h"
@@ -1630,23 +1631,34 @@ void m68k_do_execute (void)
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
-			if (b.ready(fetch) && (b.base<0 ||
+			if (b.ready(fetch) && (mode!=a64leaf::Adaptive || b.cost.allowed()) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
+				bool sample=mode==a64leaf::Adaptive && b.cost.trial();
+				bool checking=sample || mode==a64leaf::Verify;
 				uint32 shadow[16], nz;
 				uint32 *file=regs.regs;
-				if (mode==a64leaf::Verify) {
+				if (checking) {
 					memcpy(shadow,file,sizeof(shadow));
 					file=shadow;
 				}
 				uint32 x=GET_XFLG(), vc;
+				uint64_t t0=sample?a64leaf::Cost::now():0;
 				uint32 target=pc+b.run(file,data,nz,&x,&vc);
 				block_ops+=b.count();
-				if (mode==a64leaf::Verify) {
+				dbra_ops+=b.dbra;
+				byte_reads+=data && b.words[0]>>12==1;
+				post_reads+=b.post(b.words[0]);
+				if (checking) {
+					uint64_t t1=sample?a64leaf::Cost::now():0;
 					for (unsigned i=0;i<b.n;i++) {
 						unsigned raw=cft_map(b.words[i]);
 						(*cpufunctbl[raw])(raw);
 						if ((!i && b.extended) || (b.dbra && i==b.n-2)) ++i;
+					}
+					if (sample) {
+						++adaptive_trials;
+						adaptive_pauses+=b.cost.record(t1-t0,a64leaf::Cost::now()-t1);
 					}
 					if (memcmp(shadow,regs.regs,sizeof(shadow)) || target!=m68k_getpc() ||
 						GET_NFLG()!=(nz>>31) || GET_ZFLG()!=(!nz) ||
@@ -1656,22 +1668,23 @@ void m68k_do_execute (void)
 					}
 				} else {
 #ifndef MACEMU_FIXED_WORK
-                    // Chain a bounded self-edge. Recheck code, IRQs and
-                    // tick budget. Only reuse a fixed address or no RAM.
-                    if (b.base<0 || (!b.extended && !b.post(b.words[0]))) {
-                        for (unsigned lap=1;lap<8 && target==pc && !regs.spcflags &&
-                             emulated_ticks+2*b.count()<65536 && b.ready(fetch);++lap) {
-                            target=pc+b.run(file,data,nz,&x,&vc);
-                            emulated_ticks+=b.count();
-                            block_ops+=b.count();
-                            if (data) ++block_loads;
+					// Chain a bounded self-edge. Recheck code, IRQs and
+					// tick budget. Only reuse a fixed address or no RAM.
+					if (b.base<0 || (!b.extended && !b.post(b.words[0]))) {
+						for (unsigned lap=1;lap<8 && target==pc && !regs.spcflags &&
+							 emulated_ticks+2*b.count()<65536 && b.ready(fetch);++lap) {
+							target=pc+b.run(file,data,nz,&x,&vc);
+							emulated_ticks+=b.count();
+							chained_ops+=b.count();
+							block_ops+=b.count();
+							if (data) ++block_loads;
 #ifdef MACEMU_COUNT_GUEST
-                            guest_executed+=b.count();
+							guest_executed+=b.count();
 #endif
-                        }
-                    }
+						}
+					}
 #endif
-                    SET_XFLG(x);
+					SET_XFLG(x);
 					SET_NFLG(nz>>31);
 					SET_ZFLG(!nz);
 					SET_VFLG(vc>>1);

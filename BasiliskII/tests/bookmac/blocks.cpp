@@ -318,6 +318,15 @@ int main() {
             assert(chain.repeat(g,ram+4096,&pending)==31 && g[6]==v+31*x);
         }
     }
+    {
+        Cost cost;
+        for (unsigned i=1;i<=1024;i++) assert(cost.trial()==(i==1024));
+        for (unsigned i=1;i<=16;i++) assert(cost.record(30,10)==(i==16));
+        for (unsigned i=0;i<65536;i++) assert(!cost.allowed());
+        assert(cost.allowed());
+        for (unsigned i=0;i<128;i++) assert(!cost.record(10,30));
+        assert(cost.allowed() && Cost::now()!=0);
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

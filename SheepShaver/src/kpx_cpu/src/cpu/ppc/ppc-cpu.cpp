@@ -63,6 +63,8 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads;
+unsigned long indexed_stores, conditional_ops, float_ops;
+unsigned long adaptive_trials, adaptive_pauses, chained_ops;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
 #endif
 #include "xlowmem.h"
@@ -723,7 +725,7 @@ void powerpc_cpu::execute(uint32 entry)
 			do {
 				uint32 opcode = vm_read_memory_4(dpc += 4);
 #ifdef MACEMU_ARM64_LEAF
-                decoded_pages[dpc>>17]|=uint32(1)<<((dpc>>12)&31);
+				decoded_pages[dpc>>17]|=uint32(1)<<((dpc>>12)&31);
 #endif
 				ii = decode(opcode);
 #if PPC_EXECUTE_DUMP_STATE
@@ -786,41 +788,50 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 				unsigned prefix = 0;
 #ifdef MACEMU_ARM64_LEAF
-                uint32 changed_code=0;
+				uint32 changed_code=0;
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-                if (mode!=a64leaf::Off && bi->size>2 && bi->di[0].opcode>>26==63 &&
-                    !is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
-                    static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
-                    static thread_local a64leaf::FBlock floating[64];
-                    auto &fp=floating[(pc()>>2)&63];
-                    if (fp.ready(bi->di,bi->size)) {
-                        uint64_t copy[32];
-                        void *file=regs().fpr;
-                        uint32 status=fpscr();
-                        if (mode==a64leaf::Verify) {
-                            memcpy(copy,file,sizeof copy);
-                            file=copy;
-                        }
-                        if (fp.run(file,status)) {
-                            prefix=fp.n;
-                            block_ops+=prefix;
-                            if (mode==a64leaf::Verify) {
-                                for (unsigned i=0;i<prefix;i++)
-                                    bi->di[i].execute(this,bi->di[i].opcode);
-                                if (pc()!=bi->pc+prefix*4 || fpscr()!=status ||
-                                    memcmp(copy,regs().fpr,sizeof copy)) {
-                                    ++block_errors;
-                                    mode=a64leaf::Off;
-                                }
-                            } else {
-                                pc()+=prefix*4;
-                                fpscr()=status;
-                            }
-                        }
-                    }
-                } else if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
+				if (mode!=a64leaf::Off && bi->size>2 && bi->di[0].opcode>>26==63 &&
+					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
+					static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
+					static thread_local a64leaf::FBlock floating[64];
+					auto &fp=floating[(pc()>>2)&63];
+					if (fp.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || fp.cost.allowed())) {
+						bool sample=mode==a64leaf::Adaptive && fp.cost.trial();
+						bool checking=sample || mode==a64leaf::Verify;
+						uint64_t copy[32];
+						void *file=regs().fpr;
+						uint32 status=fpscr();
+						if (checking) {
+							memcpy(copy,file,sizeof copy);
+							file=copy;
+						}
+						uint64_t t0=sample?a64leaf::Cost::now():0;
+						if (fp.run(file,status)) {
+							prefix=fp.n;
+							block_ops+=prefix;
+							float_ops+=prefix;
+							if (checking) {
+								uint64_t t1=sample?a64leaf::Cost::now():0;
+								for (unsigned i=0;i<prefix;i++)
+									bi->di[i].execute(this,bi->di[i].opcode);
+								if (sample) {
+									++adaptive_trials;
+									adaptive_pauses+=fp.cost.record(t1-t0,a64leaf::Cost::now()-t1);
+								}
+								if (pc()!=bi->pc+prefix*4 || fpscr()!=status ||
+									memcmp(copy,regs().fpr,sizeof copy)) {
+									++block_errors;
+									mode=a64leaf::Off;
+								}
+							} else {
+								pc()+=prefix*4;
+								fpscr()=status;
+							}
+						}
+					}
+				} else if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
 					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
 					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))) &&
@@ -828,62 +839,73 @@ void powerpc_cpu::execute(uint32 entry)
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];
 					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];
-					if (block.ready(bi->di,bi->size)) {
+					if (block.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
+						bool sample=mode==a64leaf::Adaptive && block.cost.trial();
+						bool checking=sample || mode==a64leaf::Verify;
 						uint32 shadow[32], *file=regs().gpr, link=lr(), count=ctr();
-						if (mode==a64leaf::Verify) {
+						if (checking) {
 							memcpy(shadow,file,sizeof(shadow));
 							file=shadow;
 						}
 						bool ok;
 						const uint8 *validated=nullptr;
 						a64leaf::PBlock::Store store{};
-                        uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0);
+						uint64_t t0=sample?a64leaf::Cost::now():0;
+						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0);
 						if (ok) {
 							prefix=block.n;
 							block_ops+=prefix;
 							block_loads+=block.loads;
-							if (mode==a64leaf::Verify) {
+							indexed_stores+=bool(block.store_width);
+							conditional_ops+=block.conditional;
+							if (checking) {
+								uint64_t t1=sample?a64leaf::Cost::now():0;
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);
+								if (sample) {
+									++adaptive_trials;
+									adaptive_pauses+=block.cost.record(t1-t0,a64leaf::Cost::now()-t1);
+								}
 								if (pc()!=next || count!=ctr() || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
-                                    (block.store_width && !store.matches(RAMBaseHost,block.store_width))) {
+									(block.store_width && !store.matches(RAMBaseHost,block.store_width))) {
 									++block_errors;
 									mode=a64leaf::Off;
 								}
 							} else {
 								if (block.store_width) store.commit(RAMBaseHost,block.store_width);
-                                pc()=next;
-                                lr()=link;
-                                if (block.conditional) ctr()=count;
+								pc()=next;
+								lr()=link;
+								if (block.conditional) ctr()=count;
 								// Only re-enter a complete store-free direct self-loop.
 								// Address inputs, PC and LR remain invariant. Read RAM
 								// anew and yield to every pending interrupt or invalidation.
 								if (block.branch && next==bi->pc && block.stable_address) {
 									unsigned extra=0;
 #ifdef MACEMU_FIXED_WORK
-                                    if (bench.completed+32<=(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds))
+									if (bench.completed+32<=(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds))
 #endif
-                                        extra=block.repeat(file,validated,spcflags().pending_address());
+										extra=block.repeat(file,validated,spcflags().pending_address());
 #ifdef MACEMU_FIXED_WORK
-                                    bench.completed+=extra;
+									bench.completed+=extra;
 #endif
 #ifdef MACEMU_COUNT_GUEST
-                                    guest_executed+=extra*prefix;
+									guest_executed+=extra*prefix;
 #endif
-                                    block_ops+=extra*prefix;
-                                    block_loads+=extra*block.loads;
+									block_ops+=extra*prefix;
+									chained_ops+=extra*prefix;
+									block_loads+=extra*block.loads;
 								}
-                            }
-                            if (block.store_width) {
-                                uint32 addr=RAMBase+store.offset;
-                                if (decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31)))
-                                    changed_code=addr&~uint32(3);
-                            }
-                        }
-                    }
-                }
+							}
+							if (block.store_width) {
+								uint32 addr=RAMBase+store.offset;
+								if (decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31)))
+									changed_code=addr&~uint32(3);
+							}
+						}
+					}
+				}
 #endif
-                const int r = (bi->size-prefix) % 4;
+				const int r = (bi->size-prefix) % 4;
 				di = bi->di + prefix + r;
 				int n = (bi->size - prefix + 3) / 4;
 				if (n) switch (r) {
@@ -927,15 +949,15 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 #endif
 #ifdef MACEMU_ARM64_LEAF
-                // Only retire decoded blocks once the current descriptor
-                // is no longer used. All native slots recheck their words.
-                if (changed_code) invalidate_cache_range(changed_code,changed_code+4);
+				// Only retire decoded blocks once the current descriptor
+				// is no longer used. All native slots recheck their words.
+				if (changed_code) invalidate_cache_range(changed_code,changed_code+4);
 #endif
-                if (!spcflags().empty()) {
-                    if (!check_spcflags())
-                        goto return_site;
+				if (!spcflags().empty()) {
+					if (!check_spcflags())
+						goto return_site;
 
-                    // Force redecoding if cache was invalidated
+					// Force redecoding if cache was invalidated
 					if (spcflags().test(SPCFLAG_JIT_EXEC_RETURN)) {
 						spcflags().clear(SPCFLAG_JIT_EXEC_RETURN);
 						invalidated_cache = true;
