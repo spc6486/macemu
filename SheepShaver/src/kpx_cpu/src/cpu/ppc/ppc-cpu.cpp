@@ -36,6 +36,10 @@ static bool retry_via_enabled()
 }
 #endif
 #include "arm64_leaf.h"
+#ifdef MACEMU_ARM64_LEAF
+// Conservative page set. Never clear a bit while a decoded block can exist.
+static thread_local uint32 decoded_pages[32768];
+#endif
 #ifdef MACEMU_FIXED_WORK
 #include "fixed_work.h"
 #endif
@@ -718,6 +722,9 @@ void powerpc_cpu::execute(uint32 entry)
 			dpc = pc() - 4;
 			do {
 				uint32 opcode = vm_read_memory_4(dpc += 4);
+#ifdef MACEMU_ARM64_LEAF
+                decoded_pages[dpc>>17]|=uint32(1)<<((dpc>>12)&31);
+#endif
 				ii = decode(opcode);
 #if PPC_EXECUTE_DUMP_STATE
 				if (dump_state) {
@@ -778,6 +785,9 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 #endif
 				unsigned prefix = 0;
+#ifdef MACEMU_ARM64_LEAF
+                uint32 changed_code=0;
+#endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
 				if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
@@ -796,7 +806,8 @@ void powerpc_cpu::execute(uint32 entry)
 						}
 						bool ok;
 						const uint8 *validated=nullptr;
-						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated);
+						a64leaf::PBlock::Store store{};
+                        uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store);
 						if (ok) {
 							prefix=block.n;
 							block_ops+=prefix;
@@ -804,13 +815,15 @@ void powerpc_cpu::execute(uint32 entry)
 							if (mode==a64leaf::Verify) {
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);
-								if (pc()!=next || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow))) {
+								if (pc()!=next || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
+                                    (block.store_width && !store.matches(RAMBaseHost,block.store_width))) {
 									++block_errors;
 									mode=a64leaf::Off;
 								}
 							} else {
-								pc()=next;
-								lr()=link;
+								if (block.store_width) store.commit(RAMBaseHost,block.store_width);
+                                pc()=next;
+                                lr()=link;
 								// Only re-enter a complete store-free direct self-loop.
 								// Address inputs, PC and LR remain invariant. Read RAM
 								// anew and yield to every pending interrupt or invalidation.
@@ -827,12 +840,17 @@ void powerpc_cpu::execute(uint32 entry)
 										block_loads+=block.loads;
 									}
 								}
-							}
-						}
-					}
-				}
+                            }
+                            if (block.store_width) {
+                                uint32 addr=RAMBase+store.offset;
+                                if (decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31)))
+                                    changed_code=addr&~uint32(3);
+                            }
+                        }
+                    }
+                }
 #endif
-				const int r = (bi->size-prefix) % 4;
+                const int r = (bi->size-prefix) % 4;
 				di = bi->di + prefix + r;
 				int n = (bi->size - prefix + 3) / 4;
 				if (n) switch (r) {
@@ -875,11 +893,16 @@ void powerpc_cpu::execute(uint32 entry)
 					}
 				}
 #endif
-				if (!spcflags().empty()) {
-					if (!check_spcflags())
-						goto return_site;
+#ifdef MACEMU_ARM64_LEAF
+                // Only retire decoded blocks once the current descriptor
+                // is no longer used. All native slots recheck their words.
+                if (changed_code) invalidate_cache_range(changed_code,changed_code+4);
+#endif
+                if (!spcflags().empty()) {
+                    if (!check_spcflags())
+                        goto return_site;
 
-					// Force redecoding if cache was invalidated
+                    // Force redecoding if cache was invalidated
 					if (spcflags().test(SPCFLAG_JIT_EXEC_RETURN)) {
 						spcflags().clear(SPCFLAG_JIT_EXEC_RETURN);
 						invalidated_cache = true;

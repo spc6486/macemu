@@ -1,7 +1,7 @@
 // Included in a64leaf. Native ABI: X0 register file, X1 data, X2 NZ result.
 // W3-W14 guest values, W15-W17 scratch. Never borrow platform register X18.
 // The complete transfer must fit in aligned ordinary RAM. Exclude Mac low
-// memory and addresses spanning the 32-bit limit. No I/O or stores.
+// memory and addresses spanning the 32-bit limit. No I/O. Stage indexed stores until all guards pass.
 inline const uint8_t *ram_word(const uint8_t *host, Word base, Word size, Word addr) {
     if (!host || addr<base || addr-base<4096 || (addr&3) ||
         size<4 || addr-base>size-4) return nullptr;
@@ -254,8 +254,29 @@ struct MBlock {
 struct PBlock {
     static constexpr unsigned limit=12;
     Word ops[limit+1]={};
-    struct Span { const uint8_t *host; Word base, last; };
-    static_assert(sizeof(Span)==16,"AArch64 RAM descriptor");
+    struct Store {
+        Word offset, value;
+        void commit(uint8_t *host, unsigned width) const {
+            if (width==1) host[offset]=uint8_t(value);
+            else { Word v=__builtin_bswap32(value); memcpy(host+offset,&v,4); }
+        }
+        bool matches(const uint8_t *host, unsigned width) const {
+            if (width==1) return host[offset]==uint8_t(value);
+            Word v; memcpy(&v,host+offset,4);
+            return __builtin_bswap32(v)==value;
+        }
+    };
+    unsigned store_width=0;
+    static unsigned store_size(Word op) {
+        if (op>>26!=31) return 0;
+        switch (op&2047) {
+            case 302: case 366: return 4; // STWX, STWUX
+            case 430: case 494: return 1; // STBX, STBUX
+            default: return 0;
+        }
+    }
+    struct Span { const uint8_t *host; Word base, last; Store pending; };
+    static_assert(sizeof(Span)==24,"AArch64 RAM descriptor");
     bool guarded=false;
     static bool arithmetic_entry(Word op) {
         return rotate(op) || (op>>26==31 && ((op&2047)==532 || (op&2047)==470));
@@ -290,7 +311,7 @@ struct PBlock {
         };
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
-            if (guarded && (k==33 || byte_load(op))) {
+            if (guarded && (k==33 || byte_load(op) || store_size(op))) {
                 // Compute the effective address in guest width. No guest
                 // state is committed until every RAM check has passed.
                 unsigned base=a?w.reg(a):31;
@@ -304,6 +325,14 @@ struct PBlock {
                 *w.p++=0xb9400c51; // ldr w17,[x2,#12]
                 *w.p++=0x6b1101ff;
                 reject(8); // hi
+                if (store_size(op)) {
+                    if (store_width==4) { *w.p++=0x720005ff; reject(1); }
+                    unsigned src=w.reg(d);
+                    *w.p++=0xb900104f; // offset, [x2,#16]
+                    *w.p++=0xb9001440|src; // value, [x2,#20]
+                    if (op&64) *w.p++=0x0b1001e0|w.output(a);
+                    continue;
+                }
                 if (k==33) {
                     *w.p++=0x720005ff; // tst w15,#3
                     reject(1);
@@ -382,17 +411,22 @@ struct PBlock {
             return true;
         }
         if (++hits<32) return false;
-        hits=loads=0; guarded=arithmetic_entry(di[0].opcode);
+        hits=loads=store_width=0; guarded=arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
         for (unsigned i=0;i<size && i<=limit;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
             if (i && k==18 && i+1==size) { branch=true; n++; break; }
-            if (i==limit || i+1==size) break;
+            if (store_width || i==limit || i+1==size) break;
             touched|=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
             if (k==31) touched|=Word(1)<<((op>>11)&31);
             if (__builtin_popcount(touched)>12) break;
-            if (guarded && (k==33 || byte_load(op))) {
+            if (store_size(op) && (guarded || byte_load(ops[0]))) {
+                if ((op&64) && !(op&0x1f0000)) break;
+                store_width=store_size(op);
+                guarded=true;
+                ++n;
+            } else if (guarded && (k==33 || byte_load(op))) {
                 unsigned a=(op>>16)&31;
                 if (k==33 && (!a || a==((op>>21)&31))) break;
                 ++loads;
@@ -409,18 +443,18 @@ struct PBlock {
                 (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56 || xo==48 || xo==1072))) n++;
             else break;
         }
-        if ((guarded && (!loads || n<5)) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
+        if ((guarded && !store_width && (!loads || n<5)) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
         return compile();
     }
     void execute(Word *file, const uint8_t *data) const {
         reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);
     }
     Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,
-             bool &ok,const uint8_t **validated=nullptr) {
+             bool &ok,const uint8_t **validated=nullptr, Store *pending=nullptr) {
         ok=false;
         const uint8_t *data=nullptr;
         Word op=ops[0];
-        if (load_op(op)) {
+        if (!guarded && load_op(op)) {
             unsigned a=(op>>16)&31;
             Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
             data=ram_word(host,base,size,addr&~Word(3));
@@ -436,9 +470,11 @@ struct PBlock {
             // Aligned base and length make the final aligned word safe.
             if (!host || (base&3) || (size&3) || size<=4096 || base>~Word(0)-(size-1))
                 return pc;
-            Span span{host,base,size-1};
-            if (!reinterpret_cast<Word(*)(Word*,const void*,const Span*)>(page.code)(file,data,&span))
+            if (store_width && !pending) return pc;
+            Span span{host,base,size-1,{}};
+            if (!reinterpret_cast<Word(*)(Word*,const void*,Span*)>(page.code)(file,data,&span))
                 return pc;
+            if (store_width) *pending=span.pending;
         } else execute(file,data);
         ok=true;
         if (!branch) return pc+4*n;

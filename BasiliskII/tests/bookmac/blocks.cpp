@@ -226,6 +226,27 @@ int main() {
             assert(!memcmp(saved,g,sizeof g) && link==lr);
         }
     }
+    for (Word xo: {302u,366u,430u,494u}) {
+        Insn code[]={{0x7c642a14},{0x7cc74000u|xo},{0x48000004}};
+        PBlock st;
+        for(int i=0;i<32;i++) st.ready(code,3);
+        PBlock::Store pending{};
+        assert(st.store_width && st.n==3 && !st.stable_address);
+        for(unsigned i=0;i<4096;i++) {
+            g[6]=rand();g[7]=4096;g[8]=st.store_width==1?i%4:0;
+            Word addr=g[7]+g[8];
+            assert(st.run(100,g,lr,ram,0,sizeof ram,ok,nullptr,&pending)==112 && ok);
+            assert(g[7]==((xo&64)?addr:4096) && pending.offset==addr);
+            pending.commit(ram,st.store_width);
+            assert(pending.matches(ram,st.store_width) && ram[addr]==uint8_t(g[6]>>(st.store_width==4?24:0)));
+        }
+        for(Word off: {4u,0xfffffffcu,1u}) {
+            if(off==1 && st.store_width==1) continue;
+            g[3]=555;g[7]=4096;g[8]=off;
+            assert(st.run(100,g,lr,ram,0,sizeof ram,ok,nullptr,&pending)==100 && !ok);
+            assert(g[3]==555 && g[7]==4096);
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
