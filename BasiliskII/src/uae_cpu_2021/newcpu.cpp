@@ -1573,8 +1573,14 @@ void m68k_do_execute (void)
     // Two ROL.L / MOVE.B pairs, TST.L D4, BNE.S
     const uint16 pack[]={0xe199,0x1204,0xe199,0x1204,0x4a84,0x66f4};
     regs.regs[4]=bench.input;
-    for (unsigned i=0;i<(bench.rotate?6u:8u);i++)
-        WriteMacInt16(bench.start_pc+2*i,bench.rotate?pack[i]:loop[i]);
+    // Move one byte, add to D1, test, DBRA D3. Reset D3 on fallthrough.
+    const uint16 indexed[]={0x1030,0x28fc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    const uint16 post[]={0x1018,0xd280,0x4a81,0x51cb,0xfff8,0x76ff,0x60f2};
+    const uint16 *program=bench.indexed?indexed:bench.post?post:bench.rotate?pack:loop;
+    for (unsigned i=0;i<(bench.post?7u:bench.rotate?6u:8u);i++)
+        WriteMacInt16(bench.start_pc+2*i,program[i]);
+    regs.regs[0]=0;
+    regs.regs[3]=0xffff;
     regs.regs[8]=RAMBaseMac+8192;
     regs.regs[1]=0;
     regs.regs[2]=4;
@@ -1704,8 +1710,13 @@ void m68k_do_execute (void)
 	(*cpufunctbl[opcode])(opcode);
 block_done:
 #ifdef MACEMU_FIXED_WORK
-	if (m68k_getpc()==bench.start_pc)
+	if (m68k_getpc()==bench.start_pc) {
+        if (bench.post) {
+            if (regs.regs[8]!=RAMBaseMac+8193) _Exit(6);
+            regs.regs[8]=RAMBaseMac+8192;
+        }
 		bench.step(m68k_getpc(),regs.regs[1],block_ops,block_errors);
+    }
 	else if (m68k_getpc()-bench.start_pc>14) _Exit(4);
 	regs.spcflags=0;
 	emulated_ticks=0;

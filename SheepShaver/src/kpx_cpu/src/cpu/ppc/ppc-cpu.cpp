@@ -649,10 +649,15 @@ void powerpc_cpu::execute(uint32 entry)
 	FixedWork bench(RAMBaseHost,RAMBase,RAMSize);
 	// lwzx / add / xor / mullw / addi / b start
 	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
+    const uint32 store[]={0x7cc63a14,0x38c60001,0x7cc641d6,0x38c60001,0x7cc4292e,0x4200ffec};
+    const uint32 floating[]={0xfcc6082a,0xfce03050,0xfd003a10,0xfcc04090,0xfca03110,0x4bffffec};
+    if (bench.store) ctr()=bench.warm+bench.rounds+1;
+    if (bench.floating) { fpr(6)=0; fpr(1)=1; fpscr()=0; }
 	for (unsigned i=0;i<6;i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
-        uint32 be=__builtin_bswap32(bench.rotate?pack[i]:loop[i]);
+        const uint32 *program=bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
+        uint32 be=__builtin_bswap32(program[i]);
 		memcpy(RAMBaseHost+65536+i*4,&be,4);
 	}
 	regs().gpr[4]=RAMBase+8188;
@@ -826,6 +831,29 @@ void powerpc_cpu::execute(uint32 entry)
 									mode=a64leaf::Off;
 								}
 							} else {
+								// A final relative B back to this prefix has no
+								// side effects. Recheck arithmetic inputs each lap.
+								unsigned extra=0;
+								if (prefix+1==bi->size && bi->di[prefix].opcode==
+									(0x48000000u|((0u-prefix*4)&0x03fffffc))) {
+									while (extra<31 && spcflags().empty()) {
+#ifdef MACEMU_FIXED_WORK
+										if (bench.completed+extra+1==(bench.completed<bench.warm?
+											bench.warm:bench.warm+bench.rounds)) break;
+#endif
+										if (!fp.run(file,status)) break;
+										++extra;
+									}
+								}
+								block_ops+=extra*prefix;
+								float_ops+=extra*prefix;
+								chained_ops+=extra*prefix;
+#ifdef MACEMU_COUNT_GUEST
+								guest_executed+=extra*bi->size;
+#endif
+#ifdef MACEMU_FIXED_WORK
+								bench.completed+=extra;
+#endif
 								pc()+=prefix*4;
 								fpscr()=status;
 							}
@@ -897,9 +925,58 @@ void powerpc_cpu::execute(uint32 entry)
 								}
 							}
 							if (block.store_width) {
-								uint32 addr=RAMBase+store.offset;
-								if (decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31)))
-									changed_code=addr&~uint32(3);
+								// Reuse only the translation. Recompute effective
+								// addresses and test page ownership on every pass.
+								for (unsigned lap=1;;lap++) {
+									uint32 addr=RAMBase+store.offset;
+									if (decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31))) {
+										changed_code=addr&~uint32(3);
+										break;
+									}
+									if (checking || !block.branch || pc()!=bi->pc ||
+										lap>=32 || !spcflags().empty()) break;
+									if (block.counted_store) {
+#ifdef MACEMU_FIXED_WORK
+										if (bench.completed+32>(bench.completed<bench.warm?
+											bench.warm:bench.warm+bench.rounds)) break;
+#endif
+										unsigned extra=block.repeat_store(file,RAMBaseHost+store.offset,
+											spcflags().pending_address(),ctr());
+										block_ops+=extra*prefix;
+										chained_ops+=extra*prefix;
+										indexed_stores+=extra;
+										conditional_ops+=extra;
+#ifdef MACEMU_COUNT_GUEST
+										guest_executed+=extra*prefix;
+#endif
+#ifdef MACEMU_FIXED_WORK
+										bench.completed+=extra;
+#endif
+										break;
+									}
+#ifdef MACEMU_FIXED_WORK
+									if (bench.completed+1==(bench.completed<bench.warm?
+										bench.warm:bench.warm+bench.rounds)) break;
+#endif
+									next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,
+										ok,nullptr,&store,&count,block.conditional?cr().get():0);
+									if (!ok) break;
+									store.commit(RAMBaseHost,block.store_width);
+									pc()=next;
+									lr()=link;
+									if (block.conditional) ctr()=count;
+									block_ops+=prefix;
+									chained_ops+=prefix;
+									block_loads+=block.loads;
+									++indexed_stores;
+									conditional_ops+=block.conditional;
+#ifdef MACEMU_COUNT_GUEST
+									guest_executed+=prefix;
+#endif
+#ifdef MACEMU_FIXED_WORK
+									++bench.completed;
+#endif
+								}
 							}
 						}
 					}
@@ -919,7 +996,10 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 
 #ifdef MACEMU_FIXED_WORK
-				bench.step(pc(),regs().gpr[6],block_ops,block_errors);
+				if (bench.store && (ctr()!=bench.warm+bench.rounds-bench.completed ||
+                    vm_read_memory_4(RAMBase+8192)!=regs().gpr[6])) _Exit(6);
+                if (bench.floating && (fpr(5)!=-fpr(6) || (fpscr()&0x1f000)!=0x4000)) _Exit(7);
+                bench.step(pc(),bench.floating?uint32(fpr(6)):regs().gpr[6],block_ops,block_errors);
 				continue;
 #endif
 #ifdef MACEMU_HAVE_TICK_WAIT

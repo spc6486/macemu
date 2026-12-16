@@ -327,6 +327,28 @@ int main() {
         for (unsigned i=0;i<128;i++) assert(!cost.record(10,30));
         assert(cost.allowed() && Cost::now()!=0);
     }
+    for (unsigned width: {1u,4u}) {
+        Insn code[]={{0x7cc63a14},{0x38c60001},{0x7cc641d6},{0x38c60001},
+                     {width==1?0x7cc429aeu:0x7cc4292eu},{0x4200ffec}};
+        PBlock st;
+        for (int i=0;i<32;i++) st.ready(code,6);
+        assert(st.counted_store && st.chain);
+        Word pending=0, count=31;
+        assert(!st.repeat_store(g,ram+4096,&pending,count));
+        for (unsigned i=0;i<10000;i++) {
+            count=100;
+            Word x=g[6]=rand(), y=g[7]=rand(), z=g[8]=rand();
+            for(int j=0;j<31;j++) x=(x+y+1)*z+1;
+            assert(st.repeat_store(g,ram+4096,&pending,count)==31);
+            assert(g[6]==x && count==69);
+            PBlock::Store expected{4096,x};
+            assert(expected.matches(ram,width));
+        }
+        code[4].opcode=0x7cc6292e; // RA aliases an arithmetic result
+        PBlock hazard;
+        for (int i=0;i<32;i++) hazard.ready(code,6);
+        assert(!hazard.counted_store);
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

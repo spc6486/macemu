@@ -12,6 +12,13 @@ struct FixedWork {
     static constexpr unsigned rounds=2000000, warm=50000;
     static constexpr uint32_t input=0x13579bdf;
     const bool rotate=getenv("MACEMU_BENCH_ROTATE")!=nullptr;
+    const char *kind=getenv("MACEMU_BENCH_CASE");
+    bool selected(const char *s) const { return kind && !strcmp(kind,s); }
+#ifdef SHEEPSHAVER
+    const bool store=selected("store"), floating=selected("float");
+#else
+    const bool indexed=selected("indexed"), post=selected("post");
+#endif
     unsigned completed=0;
     uint32_t start_pc;
     unsigned long baseline=0;
@@ -47,6 +54,12 @@ struct FixedWork {
         cpu=ns(CLOCK_THREAD_CPUTIME_ID)-cpu;
         uint32_t ref=0;
         for (unsigned i=0;i<completed;i++) {
+#ifdef SHEEPSHAVER
+            if (store) { ref=(ref+5)*3+1; continue; }
+            if (floating) { ++ref; continue; }
+#else
+            if (indexed || post) { ref+=input>>24; continue; }
+#endif
             if (rotate) {
                 ref=(ref<<8)|(input&255);
                 ref=(ref<<8)|(input&255);

@@ -431,8 +431,15 @@ struct PBlock {
     unsigned loads=0;
     bool stable_address=false;
     Word *chain=nullptr;
+    bool counted_store=false;
+    Word repeat_store(Word *file,uint8_t *target,const Word *pending,Word &ctr) const {
+        if (!chain || !counted_store || ctr<=31 || !pending || *pending) return 0;
+        Word laps=reinterpret_cast<Word(*)(Word*,void*,const Word*)>(chain)(file,target,pending);
+        ctr-=laps;
+        return laps;
+    }
     Word repeat(Word *file,const uint8_t *data,const Word *pending) const {
-        if (!chain || !data || !pending || *pending) return 0;
+        if (!chain || counted_store || !data || !pending || *pending) return 0;
         return reinterpret_cast<Word(*)(Word*,const void*,const Word*)>(chain)(file,data,pending);
     }
     bool branch=false, conditional=false;
@@ -461,6 +468,8 @@ struct PBlock {
         Word *start=page.begin(256);
         if (!start) return false;
         Writer w(start);
+        Word *store_begin=nullptr;
+        unsigned store_src=0;
         Word *exits[3*limit];
         unsigned n_exits=0;
         auto reject=[&](unsigned condition) {
@@ -470,6 +479,7 @@ struct PBlock {
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
             if (guarded && (k==33 || byte_load(op) || store_size(op))) {
+                if (store_size(op)) store_begin=w.p;
                 // Compute the effective address in guest width. No guest
                 // state is committed until every RAM check has passed.
                 unsigned base=a?w.reg(a):31;
@@ -486,6 +496,7 @@ struct PBlock {
                 if (store_size(op)) {
                     if (store_width==4) { *w.p++=0x720005ff; reject(1); }
                     unsigned src=w.reg(d);
+                    store_src=src;
                     *w.p++=0xb900104f; // offset, [x2,#16]
                     *w.p++=0xb9001440|src; // value, [x2,#20]
                     if (op&64) *w.p++=0x0b1001e0|w.output(a);
@@ -554,7 +565,18 @@ struct PBlock {
         if (guarded) w.constant(0,1);
         *w.p++=ret;
         chain=nullptr;
-        if (branch && stable_address && body_end-start<90) {
+        // Only reuse a checked store address on a pure integer BDNZ
+        // back-edge. No input register for the address may be modified.
+        counted_store=false;
+        if (store_begin && conditional && !loads && body_end-start<90 &&
+            ops[n-1]==(0x42000000u|((0u-4*(n-1))&0xfffc))) {
+            Word st=ops[n-2];
+            unsigned ra=(st>>16)&31, rb=(st>>11)&31;
+            counted_store=!(st&64) && (!ra || !(w.dirty&(Word(1)<<ra))) &&
+                          !(w.dirty&(Word(1)<<rb));
+            if (counted_store) body_end=store_begin;
+        }
+        if ((branch && stable_address && body_end-start<90) || counted_store) {
             // Second entry chains a direct self-edge only. Keep inputs in
             // W3-W14, reload guest RAM and poll special flags on every lap.
             chain=w.p;
@@ -568,6 +590,13 @@ struct PBlock {
                 bool input=false;
                 for (auto load:w.reload) input|=load==q;
                 if (!input) *w.p++=*q;
+            }
+            if (counted_store) {
+                if (store_width==1) *w.p++=0x39000020|store_src; // strb
+                else {
+                    *w.p++=0x5ac00810|(store_src<<5); // rev w16,src
+                    *w.p++=0xb9000030; // str w16,[x1]
+                }
             }
             *w.p++=0x11000631; // add w17,w17,#1
             *w.p++=0x71007e3f; // cmp w17,#31
