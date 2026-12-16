@@ -421,15 +421,23 @@ struct PBlock {
             default: return 0;
         }
     }
-    struct Span { const uint8_t *host; Word base, last; Store pending; };
-    static_assert(sizeof(Span)==24,"AArch64 RAM descriptor");
+    struct Span { const uint8_t *host; Word base, last; Store pending; Word carry; };
+    static_assert(sizeof(Span)==32,"AArch64 RAM descriptor");
     bool guarded=false;
     static bool arithmetic_entry(Word op) {
         return rotate(op) || (op>>26==31 && ((op&2047)==532 || (op&2047)==470));
     }
     unsigned n=0, hits=0;
     unsigned loads=0;
-    bool stable_address=false;
+    bool stable_address=false, writes_carry=false;
+    static bool raster_entry(Word op,Word next) {
+        // Shifted two-table lookups and fixed-point texture steps.
+        if (op>>26!=31) return false;
+        unsigned xo=op&2047;
+        if (xo==48 || xo==1072) return byte_load(next);
+        return (xo==532 || xo==20) && (rotate(next) ||
+            (next>>26==31 && (next&2047)==470));
+    }
     Word *chain=nullptr;
     bool counted_store=false;
     Word repeat_store(Word *file,uint8_t *target,const Word *pending,Word &ctr) const {
@@ -535,7 +543,7 @@ struct PBlock {
             }
             else if (k==31) {
                 unsigned xo=op&2047;
-                bool add=xo==532, mul=xo==470, sub=xo==80;
+                bool add=xo==532 || xo==20, mul=xo==470, sub=xo==80;
                 unsigned src=w.reg(add||mul||sub?a:d), rhs=w.reg(b);
                 unsigned out=w.output(add||mul||sub?d:a);
                 if (sub) { unsigned t=src; src=rhs; rhs=t; }
@@ -546,9 +554,13 @@ struct PBlock {
                     w.copy(out,out);
                     continue;
                 }
-                Word code=add?0x0b000000:mul?0x1b007c00:sub?0x4b000000:
+                Word code=xo==20?0x2b000000:add?0x0b000000:mul?0x1b007c00:sub?0x4b000000:
                     xo==632?0x4a000000:xo==56?0x0a000000:0x2a000000;
                 *w.p++=code|(rhs<<16)|(src<<5)|out;
+                if (xo==20) {
+                    *w.p++=0x1a9f37ef; // cset w15,cs
+                    *w.p++=0xb900184f; // stage XER CA until all RAM checks pass
+                }
             } else {
                 bool add=k==14 || k==15;
                 unsigned src=add&&!a?31:w.reg(add?a:d);
@@ -617,7 +629,7 @@ struct PBlock {
         return page.seal(w.p);
     }
     template<class Decoded>
-    bool ready(const Decoded *di,unsigned size) {
+    bool ready(const Decoded *di,unsigned size,bool raster=false) {
         if (!size || page.failed) return false;
         if (n) {
             if (branch ? size!=n : size<=n) return miss();
@@ -627,11 +639,13 @@ struct PBlock {
         }
         if (++hits<32) return false;
         cost=Cost{};
-        hits=loads=store_width=0; branch=conditional=false; guarded=arithmetic_entry(di[0].opcode);
+        hits=loads=store_width=0; branch=conditional=false; writes_carry=false; guarded=raster || arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
         for (unsigned i=0;i<size && i<=limit;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
+            // Leave pixel writes and the final branch to the interpreter.
+            if (raster && (store_size(op) || i+1==size)) break;
             if (i && (k==18 || k==16) && i+1==size) {
                 branch=true; conditional=k==16; n++; break;
             }
@@ -657,11 +671,14 @@ struct PBlock {
                 if (a && a==((op>>21)&31)) base_valid=false;
                 ++loads;
                 ++n;
+            } else if (raster && k==31 && xo==20) {
+                writes_carry=true;
+                ++n;
             } else if (rotate(op) || k==14 || k==15 || k==24 || k==25 ||
                 (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56 || xo==48 || xo==1072))) n++;
             else break;
         }
-        if ((guarded && !store_width && (!loads || n<5)) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
+        if ((guarded && !store_width && (!loads || n<(raster?3u:5u))) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
         return compile();
     }
     void execute(Word *file, const uint8_t *data) const {
@@ -669,9 +686,9 @@ struct PBlock {
     }
     Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,
              bool &ok,const uint8_t **validated=nullptr, Store *pending=nullptr,
-             Word *counter=nullptr,Word cr=0) {
+             Word *counter=nullptr,Word cr=0,Word *carry=nullptr) {
         ok=false;
-        if (conditional && !counter) return pc;
+        if ((writes_carry && !carry) || (conditional && !counter)) return pc;
         const uint8_t *data=nullptr;
         Word op=ops[0];
         if (!guarded && load_op(op)) {
@@ -691,9 +708,10 @@ struct PBlock {
             if (!host || (base&3) || (size&3) || size<=4096 || base>~Word(0)-(size-1))
                 return pc;
             if (store_width && !pending) return pc;
-            Span span{host,base,size-1,{}};
+            Span span{host,base,size-1,{},0};
             if (!reinterpret_cast<Word(*)(Word*,const void*,Span*)>(page.code)(file,data,&span))
                 return pc;
+            if (writes_carry) *carry=span.carry;
             if (store_width) *pending=span.pending;
         } else execute(file,data);
         ok=true;
@@ -722,9 +740,11 @@ struct TransferBlock {
     Word ops[limit]={};
     Access access[limit]={};
     Page page;
-    Cost cost;
     unsigned n=0,hits=0,misses=0,fp_count=0,loads=0;
-    bool prologue=false, multiple=false;
+    bool prologue=false, multiple=false, packing=false;
+    static bool combine(Word op) {
+        return PBlock::rotate(op) || (op>>26==31 && (op&2047)==888);
+    }
     static bool mfcr(Word op) { return (op&0xfc1fffff)==0x7c000026; }
     static bool fp(Word op) {
         unsigned k=op>>26;
@@ -757,6 +777,12 @@ struct TransferBlock {
                 return true;
             }
         }
+        if (!prologue && combine(op)) {
+            packing=true;
+            access[n]={};
+            dirty|=Word(1)<<a;
+            return true;
+        }
         if (!floating && k!=32 && k!=33 && k!=34 && k!=36) return false;
         bool update=idx?(op&64):(k&1);
         bool store=idx?(op&256):(k==36 || k==54 || k==55);
@@ -771,12 +797,33 @@ struct TransferBlock {
         return true;
     }
     bool compile() {
-        Word *start=page.begin(256);
+        Word *start=page.begin(320);
         if (!start) return false;
         Writer w(start);
         for (unsigned i=0;i<n;i++) {
             Word op=ops[i], d=(op>>21)&31;
             const Access &r=access[i];
+            if (combine(op)) {
+                unsigned a=(op>>16)&31, b=(op>>11)&31;
+                *w.p++=0xb9400005|(d<<10); // source
+                if (op>>26==31) {
+                    *w.p++=0xb9400006|(b<<10);
+                    *w.p++=0x2a0600a5; // orr w5,w5,w6
+                } else {
+                    unsigned mb=(op>>6)&31, me=(op>>1)&31;
+                    Word hi=~Word(0)>>mb, lo=~Word(0)<<(31-me);
+                    w.constant(6,mb<=me?hi&lo:hi|lo);
+                    *w.p++=0x138500a5|(((32-b)&31)<<10); // ror w5,w5,#shift
+                    *w.p++=0x0a0600a5;
+                    if (op>>26==20) {
+                        *w.p++=0xb9400007|(a<<10);
+                        *w.p++=0x0a2600e7; // bic w7,w7,w6
+                        *w.p++=0x2a0700a5;
+                    }
+                }
+                w.save(5,a);
+                continue;
+            }
             if (!r.bytes) {
                 w.save(i?4:3,d); // incoming CR and LR precede all memory ops
                 continue;
@@ -819,8 +866,7 @@ struct TransferBlock {
         if (++hits<32) return false;
         hits=fp_count=loads=0;
         prologue=di[0].opcode==0x7c0802a6;
-        multiple=false;
-        cost=Cost{};
+        multiple=packing=false;
         Word dirty=0;
         while (n<limit && n+1<size && decode(di[n].opcode,dirty)) {
             ops[n]=di[n].opcode;

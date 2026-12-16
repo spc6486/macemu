@@ -402,6 +402,58 @@ int main() {
         code[2].opcode++;
         assert(!tx.ready(code,9));
     }
+    {
+        // LWZU, STFD, OR, RLWIMI, STW and LFD sharing one scratch page.
+        Insn code[]={{0x85430004},{0xdc050008},{0x7d405378},{0x5140c22e},
+                     {0x900c0000},{0xc82c0000},{0x4e800020}};
+        TransferBlock tx;
+        for(int i=0;i<32;i++) tx.ready(code,7);
+        assert(tx.n==6 && tx.packing);
+        for(int i=0;i<10000;i++) {
+            Word v=rand();
+            for(int j=0;j<4;j++) mem[4100+j]=v>>(24-8*j);
+            floats[0]=0x1122334455667788ull;
+            g[3]=4096;g[5]=4200;g[12]=4208;
+            assert(tx.prepare(args,g,mem,0,sizeof mem,pages,i%2));
+            tx.execute(g,floats,args);
+            Word expect=(v&0xff0000ff)|((v>>8)&0x00ffff00);
+            assert(g[0]==expect && g[3]==4100 && g[10]==v);
+            assert(floats[1]==((uint64_t(expect)<<32)|0x55667788u));
+        }
+    }
+    {
+        Insn code[]={{0x7cc05430},{0x7c0700ae},{0x7c0400ae},{0x7cc61a14},{0x7c0849ee},{0x4200ffec}};
+        PBlock raster;
+        for(int i=0;i<32;i++) raster.ready(code,6,true);
+        assert(raster.n==4 && !raster.store_width && raster.loads==2);
+        for(int i=0;i<10000;i++) {
+            Word x=g[6]=rand(), count=g[10]=rand(), step=g[3]=rand();
+            g[7]=4096; g[4]=4608;
+            Word idx=count&32?0:x>>(count&31);
+            if(idx>=4096) g[10]=32,idx=0;
+            mem[4096+idx]=91;mem[4608+91]=143;
+            assert(raster.run(100,g,lr,mem,0,sizeof mem,ok)==116 && ok);
+            assert(g[0]==143 && g[6]==x+step);
+        }
+    }
+    {
+        Insn code[]={{0x7c054814},{0x541f3e7e},{0x7c1f58ae},{0x7fe64814},{0x4200fff0}};
+        PBlock raster;
+        assert(PBlock::raster_entry(code[0].opcode,code[1].opcode));
+        for(int i=0;i<32;i++) raster.ready(code,5,true);
+        assert(raster.n==4 && raster.writes_carry);
+        for(int i=0;i<10000;i++) {
+            Word carry=2, a=g[5]=rand(), b=g[9]=Word(rand())<<1, c=g[6]=Word(rand())<<1;
+            g[11]=4096;
+            Word index=((a+b)>>25)&127;
+            mem[4096+index]=179;
+            assert(raster.run(100,g,lr,mem,0,sizeof mem,ok,nullptr,nullptr,nullptr,0,&carry)==116 && ok);
+            assert(g[0]==179 && g[31]==c+b && carry==Word(c+b<c));
+            g[11]=0;carry=2;
+            assert(raster.run(100,g,lr,mem,0,sizeof mem,ok,nullptr,nullptr,nullptr,0,&carry)==100 && !ok);
+            assert(carry==2 && g[0]==179 && g[31]==c+b);
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

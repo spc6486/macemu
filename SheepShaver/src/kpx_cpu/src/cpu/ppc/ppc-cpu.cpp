@@ -798,15 +798,17 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-				if ((mode==a64leaf::Verify || mode==a64leaf::Transfers || mode==a64leaf::Combined) &&
-					bi->size>2 && a64leaf::TransferBlock::entry(bi->di[0].opcode,bi->di[1].opcode) &&
+				const bool expanded=mode==a64leaf::Verify || mode==a64leaf::Transfers ||
+					mode==a64leaf::Combined;
+				const bool raster=expanded && bi->size>=4 &&
+					a64leaf::PBlock::raster_entry(bi->di[0].opcode,bi->di[1].opcode);
+				if (expanded && bi->size>2 && a64leaf::TransferBlock::entry(bi->di[0].opcode,bi->di[1].opcode) &&
 					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
 					static thread_local a64leaf::TransferBlock transfers[256];
 					auto &tx=transfers[((pc()>>2)^(pc()>>10))&255];
 					a64leaf::TransferBlock::Args args;
-					if (tx.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || tx.cost.allowed())) {
-						bool sample=mode==a64leaf::Adaptive && tx.cost.trial();
-						bool checking=sample || mode==a64leaf::Verify;
+					if (tx.ready(bi->di,bi->size)) {
+						bool checking=mode==a64leaf::Verify;
 						if (tx.prepare(args,regs().gpr,RAMBaseHost,RAMBase,RAMSize,decoded_pages,checking)) {
 							uint32 shadow[32];
 							uint64_t floats[32];
@@ -814,7 +816,6 @@ void powerpc_cpu::execute(uint32 entry)
 								memcpy(shadow,regs().gpr,sizeof shadow);
 								memcpy(floats,regs().fpr,sizeof floats);
 							}
-							uint64_t start=sample?a64leaf::Cost::now():0;
 							tx.execute(checking?shadow:regs().gpr,
 								checking?(void*)floats:(void*)regs().fpr,args,lr(),cr().get());
 							prefix=tx.n;
@@ -822,14 +823,10 @@ void powerpc_cpu::execute(uint32 entry)
 							block_loads+=tx.loads;
 							fp_transfers+=tx.fp_count;
 							if (tx.prologue) prologue_ops+=prefix;
+							if (tx.packing) render_ops+=prefix;
 							if (checking) {
-								uint64_t mid=sample?a64leaf::Cost::now():0;
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);
-								if (sample) {
-									++adaptive_trials;
-									adaptive_pauses+=tx.cost.record(mid-start,a64leaf::Cost::now()-mid);
-								}
 								if (pc()!=bi->pc+4*prefix || memcmp(shadow,regs().gpr,sizeof shadow) ||
 									memcmp(floats,regs().fpr,sizeof floats) || !tx.matches(args)) {
 									++block_errors;
@@ -900,15 +897,16 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 						}
 					}
-				} else if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
+				} else if (bi->size > 2 && (raster || (mode!=a64leaf::Transfers &&
+					((bi->di[0].opcode>>26==32 &&
 					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
 					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
-					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))) &&
-					mode != a64leaf::Off && mode!=a64leaf::Transfers && !is_logging() &&
+					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))))) &&
+					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];
 					auto &block=blocks[((pc()>>2)^(pc()>>10))&255];
-					if (block.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
+					if (block.ready(bi->di,bi->size,raster) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
 						bool sample=mode==a64leaf::Adaptive && block.cost.trial();
 						bool checking=sample || mode==a64leaf::Verify;
 						uint32 shadow[32], *file=regs().gpr, link=lr(), count=ctr();
@@ -920,9 +918,11 @@ void powerpc_cpu::execute(uint32 entry)
 						const uint8 *validated=nullptr;
 						a64leaf::PBlock::Store store{};
 						uint64_t t0=sample?a64leaf::Cost::now():0;
-						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0);
+						uint32 carry=0;
+						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0,&carry);
 						if (ok) {
 							prefix=block.n;
+							if (raster) render_ops+=prefix;
 							block_ops+=prefix;
 							block_loads+=block.loads;
 							indexed_stores+=bool(block.store_width);
@@ -935,12 +935,14 @@ void powerpc_cpu::execute(uint32 entry)
 									++adaptive_trials;
 									adaptive_pauses+=block.cost.record(t1-t0,a64leaf::Cost::now()-t1);
 								}
-								if (pc()!=next || count!=ctr() || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
+								if ((block.writes_carry && carry!=uint32(xer().get_ca())) ||
+									pc()!=next || count!=ctr() || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||
 									(block.store_width && !store.matches(RAMBaseHost,block.store_width))) {
 									++block_errors;
 									mode=a64leaf::Off;
 								}
 							} else {
+								if (block.writes_carry) xer().set_ca(carry);
 								if (block.store_width) store.commit(RAMBaseHost,block.store_width);
 								pc()=next;
 								lr()=link;
