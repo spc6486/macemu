@@ -199,3 +199,62 @@ Causation remains open. Keep the experimental builds out of production.
 A Basilisk II Duke run needed a second quit command. Its Finder capture
 also showed Gateway not running. Serial regression tests passed but live
 Gateway continuity was not qualified in these disposable guests.
+
+### ARM64 six-stage trial on BookMac, 16 December 2026
+
+The earlier Duke verifier fault began at 0x5046d35c with 0x0f030000.
+The same word is present in the running production ROM and its alias.
+It is a conditional PowerPC immediate trap on r3 != 0. The captured
+register dump comes after control transferred to low addresses. The
+value of r3 at the first trap is unknown. With ignoreillegal enabled,
+the old handler already advanced past it. Handling an untaken trap
+directly corrects decoding but cannot establish why execution went
+astray. Taken traps still use the configured policy. First-fault logging
+now records PC, opcode, LR, CTR, CR and selected registers. Two Duke
+replays on the diagnostic build and all follow-up sessions exited cleanly.
+The original failure remains unresolved.
+
+Each stage passed its own AArch64 block tests before the next change.
+The additional guest programs exercised paths absent in the demos.
+Both final regression suites passed. The tests include cache range,
+interrupt predicates, memory guards, blocked audio and serial I/O.
+
+| Stage | Checks |
+| --- | --- |
+| Indexed stores | Four store forms, alignment, RAM limits, base update and byte order |
+| PowerPC branches | 6,912 combinations of condition, counter, target and link behavior |
+| 68K loops | All 65,536 counter values across four addressing forms including A7 |
+| Floating point | 30,000 exact arithmetic cases with sign operations and rejected inputs |
+| Loop chaining | Pending interrupt, 10,000 read-loop trials, 20,000 store-loop trials and address alias rejection |
+| Adaptive mode | Sampling, temporary bypass and retry. 18,516 timed pairs across measured game windows and two bypass decisions |
+
+Median thread CPU milliseconds for two million iterations after warm-up,
+five interpreter and five native samples per row. All checksums matched.
+The final two PowerPC changes were remeasured on the store and float
+workloads. Measurements include dispatch and benchmark accounting.
+Chaining amortizes that overhead, so these ratios cannot predict game FPS.
+
+| Guest loop | Interpreter | Native | Ratio |
+| --- | ---: | ---: | ---: |
+| 68K arithmetic | 137.65 | 90.62 | 1.52× |
+| 68K rotate | 112.14 | 82.94 | 1.35× |
+| 68K indexed byte and DBRA | 90.99 | 83.92 | 1.08× |
+| 68K post-increment and DBRA | 81.26 | 79.23 | 1.03× |
+| PPC arithmetic | 46.56 | 6.99 | 6.66× |
+| PPC rotates | 59.79 | 9.18 | 6.51× |
+| PPC counted stores | 63.28 | 7.59 | 8.33× |
+| PPC exact floating point | 61.72 | 59.24 | 1.04× |
+
+The initial store and float versions took 87.79 and 69.40 ms respectively.
+Only stable data addresses qualify for the fast counted-store path. General
+indexed stores still repeat the RAM checks.
+
+Thirteen demo sessions across revisions recorded zero audio underruns,
+zero reported mismatches and no repeat fault. Actual gameplay was checked
+in captured frames. The thermal soft limit affected all 3–7 second windows.
+Latest adaptive block_ops / guest_executed, including sampled shadow work,
+was 11.41% and 0.73% for Basilisk II Doom II and Duke 3D, and 0.057% and
+5.95% for SheepShaver. The final Duke adaptive sample included 22,000
+translated stores. There were no counted branches, chained instructions
+or floating-point chains in those final game windows. There is no evidence
+yet of a sustained game throughput or energy improvement. Keep JIT opt-in.

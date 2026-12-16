@@ -199,6 +199,13 @@ installed emulator or production monitoring profiles.
   interpreter results. Inspect block_ops, block_loads and block_errors
   using symbols and process memory. Errors disable translation on that
   thread. Confirm that operations and loads advance during gameplay.
+* MACEMU_ARM64_LEAF=adaptive times a matched native and interpreter
+  execution every 1,024 eligible calls. The interpreter commits that sample.
+  If at least 12 of 16 timed pairs cost over 12.5% more in native code,
+  bypass the translation for 65,536 hits and then reconsider it. This
+  measures block execution, excluding translation and most lookup cost.
+  Inspect adaptive_trials and adaptive_pauses. Mismatches disable the
+  translator on that thread.
 * MACEMU_ARM64_LEAF=1 commits native results. This mode cannot report
   semantic mismatches. Leave the switch unset for interpreter comparisons.
 * MACEMU_MERGE_SPANS=1 batches adjacent changed spans on the same row.
@@ -214,9 +221,15 @@ falls back to the interpreter. Each of 256 slots can publish a sequence
 after 32 probes. These probes can include collisions. Check all words on
 reuse and retire a stale slot after 8192 consecutive conflicts. W3 through
 W14 hold cached guest registers. Spill dirty values before returning.
-There are no helper calls, chained native pages or direct guest stores.
+Chains stay inside one translation and poll interrupt and invalidation
+flags on every loop. There is no cross-page native linking.
 
-Basilisk II probes TST, indexed MOVE.L, CMP.L and ROL.L by eight.
+Basilisk II also accepts brief indexed MOVE.B and post-increment
+MOVE.B and MOVE.L. A7 increments by two for byte access. DBRA changes
+only the low word and preserves flags. It requires an even displacement
+and a preceding supported flag producer. Fixed-address or register-only
+self-loops can repeat up to eight times, checking code and tick budget.
+Other entries include TST, indexed MOVE.L, CMP.L and ROL.L by eight.
 Within ten words, integer comparisons support all 14 short even nonzero
 conditional branches with 68K borrow semantics. Other flag producers
 support BEQ and BNE. Repeated ROL.L and MOVE.B pairs with distinct source
@@ -232,11 +245,11 @@ and out-of-RAM fetches. Count instruction words separately from ticks.
 
 SheepShaver probes adjacent LWZ pairs, LWZ with a rotate, and leading
 LBZX, LWZX, LHZX or LHAX. Longer blocks may start with ADD, MULLW,
-RLWINM or RLWIMI. These arithmetic entries require at least five
+RLWINM or RLWIMI. Arithmetic entries without stores require at least five
 instructions and a guarded load. Computed LBZX and LWZU addresses are
 checked in native code before each access. All register writes remain
 local until every guard succeeds. Failure returns to the interpreter
-at the original PC. These blocks never reuse a validated pointer.
+at the original PC. Dynamic reads recompute the address each time.
 Translate up to twelve operations plus a direct branch, subject to a
 12-register limit. Supported arithmetic includes ADDI, ADDIS, ORI, ORIS,
 ADD, MULLW, SUBF, AND, XOR, OR, SLW, SRW, RLWINM and RLWIMI without
@@ -251,10 +264,30 @@ and index are invariant. Each pass reloads data and the loop checks for
 pending special handling before every repeat. Verification uses single
 iterations. The native fixed-work runs also check the final checksum.
 
+PowerPC BC supports condition, counter, absolute and link fields. A
+terminal STBX, STBUX, STWX or STWUX stages its offset and value before
+commit. Verification writes through the interpreter once. The page set
+tracks prior instruction fetches. A potential code write invalidates the
+overlapping decoded range before dispatch continues. A direct BDNZ loop
+can chain an invariant store to an ordinary data page after its first
+guarded iteration. The emitted back-edge polls special flags, performs
+each big-endian store and leaves the final count transition to dispatch.
+Variable addresses remain checked individually. Watch indexed_stores,
+conditional_ops, chained_ops, dbra_ops, byte_reads and post_reads.
+
+PowerPC floating-point chains accept non-recording FMR, FNEG, FABS and
+FNABS. An optional leading double FADD, FSUB or FMUL requires exact integer
+operands below 2^26 in magnitude and default low FPSCR bits. Results update
+FPRF. Other arithmetic stays interpreted. Register chains use a separate
+64-slot cache. Watch float_ops.
+
 #### Disk-free guest workload
 
 Set MACEMU_BENCH_ROTATE=1 for the byte packing and rotate workload.
-Unset the variable for the original integer workload.
+With that variable unset, MACEMU_BENCH_CASE selects indexed or post for
+Basilisk II, and store or float for SheepShaver. Unset both variables
+for the original integer workload. The post workload resets A0 each lap.
+The store workload checks guest RAM and CTR at dispatch boundaries.
 
 Create separate fresh Linux ARM64 build trees using the same options
 as the experimental build. Add `-DMACEMU_FIXED_WORK` to the C++ compiler
