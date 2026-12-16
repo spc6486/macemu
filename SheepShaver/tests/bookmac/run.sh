@@ -11,6 +11,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/framebuffer.cpp" -o "$tmp/framebuffer"
 "$tmp/framebuffer"
+"${CXX:-g++}" -std=c++11 -O2 "$here/native_return.cpp" -o "$tmp/native-return"
+"$tmp/native-return"
 read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
        -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..
