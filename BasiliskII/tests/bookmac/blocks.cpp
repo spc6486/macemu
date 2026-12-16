@@ -54,6 +54,21 @@ int main() {
     }
     code[0].opcode++;
     assert(!p.ready(code,5));
+    Insn batch[]={{0x80640000},{0x80a40004},{0x48000008}};
+    PBlock multi;
+    for (int i=0;i<32;i++) multi.ready(batch,3);
+    assert(multi.loads==2 && multi.branch);
+    g[4]=0x11000;
+    g[3]=42;
+    multi.run(100,g,lr,ram,0x10000,sizeof ram,ok);
+    assert(!ok && g[3]==42);
+    alignas(4) uint8_t pair[4104]={};
+    pair[4099]=7; pair[4100]=9;
+    assert(multi.run(100,g,lr,pair,0x10000,sizeof pair,ok)==116);
+    assert(ok && g[3]==7 && g[5]==0x09000000);
+    batch[0].opcode=0x80840000; // overwrites the base
+    PBlock hazard;
+    for (int i=0;i<64;i++) assert(!hazard.ready(batch,3));
     puts("68K and PPC block tests passed");
 }
 #endif

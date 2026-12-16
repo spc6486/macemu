@@ -34,8 +34,8 @@ struct Writer {
         for (unsigned i=0;i<used;i++)
             if (dirty&(Word(1)<<owners[i])) save(i+3,owners[i]);
     }
-    void read_be(unsigned r) {
-        *p++=0xb9400020|r;
+    void read_be(unsigned r,unsigned offset=0) {
+        *p++=0xb9400020|(offset<<10)|r;
         *p++=0x5ac00800|(r<<5)|r;
     }
     void finish(unsigned count, Word disp, unsigned cond) {
@@ -137,11 +137,11 @@ struct MBlock {
 };
 
 // Translate up to four operations and optionally consume a direct branch.
-// The first operation may load data. Later addresses could depend on a
-// translated result, so end the prefix before any subsequent memory access.
+// Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
     Word ops[5]={};
     unsigned n=0, hits=0;
+    unsigned loads=0;
     bool branch=false;
     Page page;
     unsigned misses=0;
@@ -157,7 +157,7 @@ struct PBlock {
         Writer w(start);
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
-            if (k==32) w.read_be(w.output(d));
+            if (k==32) w.read_be(w.output(d),i);
             else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
             else if (k==31) {
                 bool add=(op&2047)==532, mul=(op&2047)==470;
@@ -187,16 +187,26 @@ struct PBlock {
             return true;
         }
         if (++hits<32) return false;
-        hits=0;
+        hits=loads=0;
+        bool base_valid=true;
         for (unsigned i=0;i<size && i<5;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
             if (i && k==18 && i+1==size) { branch=true; n++; break; }
             if (i==4 || i+1==size) break;
-            if ((!i && load_op(op)) || k==14 || k==15 || k==24 || k==25 ||
+            if (load_op(op)) {
+                if (i && (!base_valid || loads!=i || k!=32 || ops[0]>>26!=32 ||
+                    ((op^ops[0])&0x1f0000) ||
+                    int16_t(op)!=int16_t(ops[0])+int(4*i))) break;
+                unsigned a=(op>>16)&31;
+                if (a && a==((op>>21)&31)) base_valid=false;
+                ++loads;
+                ++n;
+            } else if (k==14 || k==15 || k==24 || k==25 ||
                 (k==31 && (xo==532 || xo==470 || xo==888))) n++;
             else break;
         }
-        return n && compile();
+        if (n<2) { n=0; return false; }
+        return compile();
     }
     Word run(Word pc,Word *file,Word &link,const uint8_t *host,Word base,Word size,bool &ok) {
         ok=false;
@@ -207,6 +217,10 @@ struct PBlock {
             Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
             data=ram_word(host,base,size,addr&~Word(3));
             if (!data || (!indexed(op) && (addr&3))) return pc;
+            if (loads>1) {
+                Word last=addr+4*(loads-1);
+                if (last<addr || !ram_word(host,base,size,last)) return pc;
+            }
             data+=addr&3;
         }
         reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);

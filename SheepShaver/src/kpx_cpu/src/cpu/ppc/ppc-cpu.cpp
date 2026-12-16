@@ -760,7 +760,8 @@ void powerpc_cpu::execute(uint32 entry)
 				unsigned prefix = 0;
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-				if (bi->size > 1 && a64leaf::PBlock::load_op(bi->di[0].opcode) &&
+				if (bi->size > 2 && bi->di[0].opcode>>26==32 &&
+					bi->di[1].opcode>>26==32 &&
 					mode != a64leaf::Off && !is_logging() &&
 					bi->end_pc - bi->pc == 4*(bi->size-1)) {
 					static thread_local a64leaf::PBlock blocks[256];
@@ -776,7 +777,7 @@ void powerpc_cpu::execute(uint32 entry)
 						if (ok) {
 							prefix=block.n;
 							block_ops+=prefix;
-							if (block.load_op(block.ops[0])) ++block_loads;
+							block_loads+=block.loads;
 							if (mode==a64leaf::Verify) {
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);

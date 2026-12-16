@@ -224,16 +224,18 @@ and the selected displacement. X is preserved and V and C clear.
 Reject pending special handling, trace, tick wrap and out-of-RAM fetches.
 The ordinary interpreter handles all other sequences.
 
-SheepShaver enters on LWZ or LBZX and may include ADDI, ADDIS, ORI,
+SheepShaver probes pairs of LWZ instructions and requires adjacent
+word offsets with the same unchanged base. It can include ADDI, ADDIS, ORI,
 ORIS, ADD, MULLW and OR without overflow or record updates. Translate
 up to four operations and optionally consume B or BL, including absolute
 targets and link updates. Remaining operations use the decoded interpreter.
 Block interrupt handling is unchanged. Skip logging and non-linear blocks.
 
-At most one data access per block is permitted. Validate the full aligned
-word against ordinary RAM, excluding its first 4 KiB. For LBZX validate
-the containing word and read one byte. Reject misaligned longwords.
-The 68K base is an unmodified address register. PPC loads come first.
+The 68K path allows one data read via an unchanged address register.
+PPC groups up to four consecutive reads at block entry. Check both
+ends of the span before the first read, reject address wrap, and
+exclude misaligned longwords and the first 4 KiB of RAM. Stop grouping
+as soon as a load writes the address base.
 Shared memory can change between native and verification reads. Treat
 any mismatch as a failed check. This subset is experimental and does
 not cover arbitrary basic blocks, MMIO, stores, floating point or vector
