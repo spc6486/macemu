@@ -283,6 +283,26 @@ int main() {
         f[loop.base]=4095;
         assert(!loop.operand(ram,0,sizeof ram,f));
     }
+    for (Word op: {0xfc61102au,0xfc611028u,0xfc6100b2u}) {
+        Insn code[]={{op},{0xfc801850},{0xfca02210},{0xfcc02910},{0xfce03090},{0x48000004}};
+        FBlock fp;
+        for (int i=0;i<32;i++) fp.ready(code,6);
+        assert(fp.n==5);
+        double file[32]={};
+        for(int i=0;i<10000;i++) {
+            double a=file[1]=int(rand()%4000)-2000,b=file[2]=int(rand()%4000)-2000;
+            double e=op==0xfc61102a?a+b:op==0xfc611028?a-b:a*b;
+            Word status=0xa0000000;
+            assert(fp.run(file,status) && file[3]==e && file[4]==-e);
+            assert(file[5]==__builtin_fabs(e) && file[6]==-file[5] && file[7]==file[6]);
+            assert(status==(0xa0000000u|(e<0?8u:e>0?4u:__builtin_signbit(e)?18u:2u)<<12));
+        }
+        Word status=0;
+        file[1]=0.25;
+        assert(!fp.run(file,status));
+        file[1]=1;status=1;
+        assert(!fp.run(file,status));
+    }
     puts("68K and PPC block tests passed");
 }
 #endif

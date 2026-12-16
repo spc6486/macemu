@@ -790,7 +790,37 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
-				if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
+                if (mode!=a64leaf::Off && bi->size>2 && bi->di[0].opcode>>26==63 &&
+                    !is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
+                    static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
+                    static thread_local a64leaf::FBlock floating[64];
+                    auto &fp=floating[(pc()>>2)&63];
+                    if (fp.ready(bi->di,bi->size)) {
+                        uint64_t copy[32];
+                        void *file=regs().fpr;
+                        uint32 status=fpscr();
+                        if (mode==a64leaf::Verify) {
+                            memcpy(copy,file,sizeof copy);
+                            file=copy;
+                        }
+                        if (fp.run(file,status)) {
+                            prefix=fp.n;
+                            block_ops+=prefix;
+                            if (mode==a64leaf::Verify) {
+                                for (unsigned i=0;i<prefix;i++)
+                                    bi->di[i].execute(this,bi->di[i].opcode);
+                                if (pc()!=bi->pc+prefix*4 || fpscr()!=status ||
+                                    memcmp(copy,regs().fpr,sizeof copy)) {
+                                    ++block_errors;
+                                    mode=a64leaf::Off;
+                                }
+                            } else {
+                                pc()+=prefix*4;
+                                fpscr()=status;
+                            }
+                        }
+                    }
+                } else if (bi->size > 2 && ((bi->di[0].opcode>>26==32 &&
 					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
 					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))) &&

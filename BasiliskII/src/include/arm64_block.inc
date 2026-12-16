@@ -289,6 +289,82 @@ struct MBlock {
     }
 };
 
+// Double precision register chains. At most one arithmetic instruction,
+// in first position, followed by bit-preserving moves and sign operations.
+struct FBlock {
+    Page page;
+    unsigned n=0,hits=0;
+    Word ops[8]={};
+    static bool math(Word op) {
+        if ((op>>26)!=63 || (op&1)) return false;
+        return (op&2047)==42 || (op&2047)==40 || ((op&63)==50 && !(op&0xf800));
+    }
+    static bool unary(Word op) {
+        if ((op>>26)!=63 || (op&0x1f0000)) return false;
+        unsigned xo=op&2047;
+        return xo==144 || xo==80 || xo==528 || xo==272;
+    }
+    static unsigned rhs(Word op) { return (op>>((op&63)==50 && math(op)?6:11))&31; }
+    static bool small_integer(uint64_t v) {
+        unsigned exp=(v>>52)&2047;
+        if (!(v<<1)) return true;
+        if (exp<1023 || exp>1048) return false;
+        return !(v&((uint64_t(1)<<(1075-exp))-1));
+    }
+    template<class D> bool ready(const D *di,unsigned size) {
+        if (size<3 || page.failed) return false;
+        if (n) {
+            if (size<=n) return false;
+            for(unsigned i=0;i<n;i++) if (di[i].opcode!=ops[i]) return false;
+            return true;
+        }
+        if (++hits<32) return false;
+        hits=0;
+        while(n<8 && n+1<size) {
+            Word op=di[n].opcode;
+            if (!unary(op) && (n || !math(op))) break;
+            ops[n++]=op;
+        }
+        if (n<2) { n=0; return false; }
+        Word *code=page.begin(48);
+        if (!code) return false;
+        Writer w(code);
+        for (unsigned i=0;i<n;i++) {
+            Word op=ops[i],xo=op&2047;
+            if (math(op)) {
+                *w.p++=0xfd400000|(((op>>16)&31)<<10);
+                *w.p++=0xfd400001|(rhs(op)<<10);
+                *w.p++=xo==42?0x1e612800:xo==40?0x1e613800:0x1e610800;
+                *w.p++=0xfd000020; // save arithmetic result for FPRF
+            } else {
+                *w.p++=0xfd400000|(rhs(op)<<10);
+                if (xo==528 || xo==272) *w.p++=0x1e60c000;
+                if (xo==80 || xo==272) *w.p++=0x1e614000;
+            }
+            *w.p++=0xfd000000|(((op>>21)&31)<<10);
+        }
+        *w.p++=ret;
+        return page.seal(w.p);
+    }
+    bool run(void *regs,Word &status) {
+        Word op=ops[0];
+        uint64_t result=0;
+        if (math(op)) {
+            uint64_t a,b;
+            auto bytes=static_cast<uint8_t*>(regs);
+            memcpy(&a,bytes+8*((op>>16)&31),8);
+            memcpy(&b,bytes+8*rhs(op),8);
+            if ((status&255) || !small_integer(a) || !small_integer(b)) return false;
+        }
+        reinterpret_cast<void(*)(void*,uint64_t*)>(page.code)(regs,&result);
+        if (math(op)) {
+            Word kind=(result<<1)?(result>>63?8:4):(result>>63?18:2);
+            status=(status&~0x1f000u)|(kind<<12);
+        }
+        return true;
+    }
+};
+
 // Translate up to twelve operations and optionally consume a direct branch.
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
