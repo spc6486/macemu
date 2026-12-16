@@ -724,6 +724,8 @@ struct TransferBlock {
     Page page;
     Cost cost;
     unsigned n=0,hits=0,misses=0,fp_count=0,loads=0;
+    bool prologue=false, multiple=false;
+    static bool mfcr(Word op) { return (op&0xfc1fffff)==0x7c000026; }
     static bool fp(Word op) {
         unsigned k=op>>26;
         if (k==31) {
@@ -733,11 +735,28 @@ struct TransferBlock {
         return k==50 || k==51 || k==54 || k==55;
     }
     static bool entry(Word op,Word next) {
-        return fp(op) || ((op>>26==32 || op>>26==33) && fp(next));
+        return op==0x7c0802a6 || fp(op) || ((op>>26==32 || op>>26==33) && fp(next));
     }
     bool decode(Word op,Word &dirty) {
         unsigned k=op>>26,d=(op>>21)&31,a=(op>>16)&31,b=(op>>11)&31;
         bool floating=fp(op),idx=k==31;
+        if (prologue) {
+            if (!n || (n==1 && mfcr(op))) {
+                access[n]={};
+                dirty|=Word(1)<<d;
+                return true;
+            }
+            if (k==47 && !multiple && a==1 && !(dirty&2)) {
+                access[n]={1,0,4*(32-d),Word(int16_t(op)),false,true};
+                multiple=true;
+                return true;
+            }
+            if (op>>16==0x9421 && !(dirty&2)) { // stwu r1,disp(r1)
+                access[n]={1,0,4,Word(int16_t(op)),false,true};
+                dirty|=2;
+                return true;
+            }
+        }
         if (!floating && k!=32 && k!=33 && k!=34 && k!=36) return false;
         bool update=idx?(op&64):(k&1);
         bool store=idx?(op&256):(k==36 || k==54 || k==55);
@@ -758,7 +777,19 @@ struct TransferBlock {
         for (unsigned i=0;i<n;i++) {
             Word op=ops[i], d=(op>>21)&31;
             const Access &r=access[i];
+            if (!r.bytes) {
+                w.save(i?4:3,d); // incoming CR and LR precede all memory ops
+                continue;
+            }
             *w.p++=0xf9400043|(i<<11); // ldr x3,[x2,#16*i]
+            if (op>>26==47) {
+                for (unsigned reg=d;reg<32;reg++) {
+                    *w.p++=0xb9400004|(reg<<10);
+                    *w.p++=0x5ac00884;
+                    *w.p++=0xb9000064|((reg-d)<<10);
+                }
+                continue;
+            }
             bool wide=r.bytes==8;
             Word src=(wide?0xf9400024:0xb9400004)|(d<<10);
             Word mem=wide?0xf9400064:r.bytes==1?0x39400064:0xb9400064;
@@ -787,13 +818,15 @@ struct TransferBlock {
         }
         if (++hits<32) return false;
         hits=fp_count=loads=0;
+        prologue=di[0].opcode==0x7c0802a6;
+        multiple=false;
         cost=Cost{};
         Word dirty=0;
         while (n<limit && n+1<size && decode(di[n].opcode,dirty)) {
             ops[n]=di[n].opcode;
             ++n;
         }
-        if (n<2 || !fp_count) { n=0;return false; }
+        if (n<2 || (!fp_count && !prologue)) { n=0;return false; }
         return compile();
     }
     bool prepare(Args &args,const Word *regs,uint8_t *host,Word base,Word size,
@@ -802,9 +835,12 @@ struct TransferBlock {
             base>~Word(0)-(size-1)) return false;
         for (unsigned i=0;i<n;i++) {
             const Access &r=access[i];
+            if (!r.bytes) { args.refs[i]={}; continue; }
             Word addr=(r.ra?regs[r.ra]:0)+(r.indexed?regs[r.rb]:r.disp);
             Word off=addr-base;
-            if (off<4096 || off>=size || (off&(r.bytes-1))) return false;
+            unsigned align=ops[i]>>26==47?4:r.bytes;
+            if (off<4096 || off>=size || (off&(align-1)) ||
+                (off&4095)>4096-r.bytes) return false;
             if (r.store && (decoded[addr>>17]&(Word(1)<<((addr>>12)&31)))) return false;
             args.refs[i]={host+off,addr};
         }
@@ -822,8 +858,8 @@ struct TransferBlock {
         }
         return true;
     }
-    void execute(Word *file,void *fpr,Args &args) const {
-        reinterpret_cast<void(*)(Word*,void*,Ref*)>(page.code)(file,fpr,args.refs);
+    void execute(Word *file,void *fpr,Args &args,Word link=0,Word cr=0) const {
+        reinterpret_cast<void(*)(Word*,void*,Ref*,Word,Word)>(page.code)(file,fpr,args.refs,link,cr);
     }
     bool matches(const Args &args) const {
         for (unsigned i=0;i<n;i++)

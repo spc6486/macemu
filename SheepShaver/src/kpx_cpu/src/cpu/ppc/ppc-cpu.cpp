@@ -816,11 +816,12 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 							uint64_t start=sample?a64leaf::Cost::now():0;
 							tx.execute(checking?shadow:regs().gpr,
-								checking?(void*)floats:(void*)regs().fpr,args);
+								checking?(void*)floats:(void*)regs().fpr,args,lr(),cr().get());
 							prefix=tx.n;
 							block_ops+=prefix;
 							block_loads+=tx.loads;
 							fp_transfers+=tx.fp_count;
+							if (tx.prologue) prologue_ops+=prefix;
 							if (checking) {
 								uint64_t mid=sample?a64leaf::Cost::now():0;
 								for (unsigned i=0;i<prefix;i++)

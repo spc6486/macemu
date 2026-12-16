@@ -380,6 +380,28 @@ int main() {
         assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
         pages[0]=0;
     }
+    {
+        Insn code[]={{0x7c0802a6},{0x7d800026},{0xbe81ffd0},{0x90010008},
+                     {0x91810004},{0x9421ff90},{0x8122fc14},{0x80690000},{0x4e800020}};
+        TransferBlock tx;
+        for(int i=0;i<32;i++) tx.ready(code,9);
+        assert(tx.prologue && tx.multiple && tx.n==7);
+        auto word=[&](unsigned i){Word v;memcpy(&v,mem+i,4);return __builtin_bswap32(v);};
+        for (int i=0;i<10000;i++) {
+            for(auto &v:g) v=rand();
+            Word link=rand(),cr=rand();
+            g[1]=7000;g[2]=6000;
+            assert(tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+            tx.execute(g,floats,args,link,cr);
+            assert(g[0]==link && g[12]==cr && g[1]==6888 && word(6888)==7000);
+            assert(g[9]==word(4996) && word(7008)==link && word(7004)==cr);
+            for(unsigned r=20;r<32;r++) assert(word(7000-4*(32-r))==g[r]);
+        }
+        g[1]=8200;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        code[2].opcode++;
+        assert(!tx.ready(code,9));
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
