@@ -21,6 +21,7 @@
 #ifndef PPC_BLOCKINFO_H
 #define PPC_BLOCKINFO_H
 
+#include <stdint.h>
 #include "cpu/jit/jit-config.hpp"
 #include "nvmemfun.hpp"
 #include "basic-blockinfo.hpp"
@@ -40,6 +41,10 @@ struct powerpc_block_info
 
 #if PPC_DECODE_CACHE
 	decode_info *		di;
+#if defined(__linux__) && defined(__aarch64__) && !defined(BOOKMAC_TIMING_RELEASE)
+	uint64_t decode_id;
+	unsigned probes;
+#endif
 #endif
 #if PPC_ENABLE_JIT
 	uint8 *				entry_point;

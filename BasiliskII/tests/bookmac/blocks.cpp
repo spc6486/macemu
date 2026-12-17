@@ -437,7 +437,7 @@ int main() {
         }
     }
     {
-        Insn code[]={{0x7c054814},{0x541f3e7e},{0x7c1f58ae},{0x7fe64814},{0x4200fff0}};
+        Insn code[]={{0x7c054814},{0x541f3e7e},{0x7c1f58ae},{0x7fe64814},{0x4e800020}};
         PBlock raster;
         assert(PBlock::raster_entry(code[0].opcode,code[1].opcode));
         for(int i=0;i<32;i++) raster.ready(code,5,true);
@@ -528,6 +528,43 @@ int main() {
         code[3].opcode++;
         TransferBlock reject;
         for (int i=0;i<32;i++) assert(!reject.ready(code,6));
+    }
+    {
+        Insn code[]={{0x7c0802a6},{0x90010008},{0x9421ff90},{0x8122fc14},{0x4e800020}};
+        TransferBlock tx;
+        for(int i=0;i<33;i++) tx.ready(code,5,10);
+        assert(tx.matched==10 && tx.frame_only);
+        g[1]=7000;g[2]=6000;
+        assert(tx.prepare(args,g,mem,0,sizeof mem,pages,false) && !args.cached);
+        assert(tx.prepare(args,g,mem,0,sizeof mem,pages,false) && args.cached);
+        pages[0]=2;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        pages[0]=0;
+        g[2]=32;
+        assert(!tx.prepare(args,g,mem,0,sizeof mem,pages,false));
+        g[2]=6000;
+        assert(!tx.prepare(args,g,mem,4096,sizeof mem,pages,false));
+        assert(!tx.prepare(args,g,mem,0,4096,pages,false));
+        assert(tx.prepare(args,g,mem,0,sizeof mem,pages,true) && !args.cached);
+        assert(args.refs[1].ptr!=mem+7008);
+        code[2].opcode++;
+        assert(!tx.ready(code,5,11));
+        assert(!tx.ready(code,5));
+    }
+    {
+        Insn code[]={{0x7cc05430},{0x7c0700ae},{0x7c0400ae},{0x7cc61a14},{0x4200fff0}};
+        PBlock raster;
+        for(int i=0;i<33;i++) raster.ready(code,5,true,100);
+        assert(raster.n==5 && raster.branch && raster.conditional && raster.matched==100);
+        g[6]=0;g[10]=0;g[3]=4096;g[7]=4096;g[4]=4800;
+        mem[4096]=10;mem[4810]=88;
+        Word counter=3;
+        assert(raster.run(100,g,lr,mem,0,sizeof mem,ok,nullptr,nullptr,&counter)==100 && ok);
+        assert(g[0]==88 && g[6]==4096 && counter==2);
+        assert(raster.run(100,g,lr,mem,0,sizeof mem,ok,nullptr,nullptr,&counter)==100 && !ok);
+        assert(g[0]==88 && g[6]==4096 && counter==2);
+        code[2].opcode++;
+        assert(!raster.ready(code,5,true,101));
     }
     puts("68K and PPC block tests passed");
 }

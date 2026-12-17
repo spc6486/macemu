@@ -652,19 +652,23 @@ void powerpc_cpu::execute(uint32 entry)
 	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
     const uint32 store[]={0x7cc63a14,0x38c60001,0x7cc641d6,0x38c60001,0x7cc4292e,0x4200ffec};
     const uint32 floating[]={0xfcc6082a,0xfce03050,0xfd003a10,0xfcc04090,0xfca03110,0x4bffffec};
+    // srw r0,r6,r10 / lbzx r0,r7,r0 / add r6,r6,r0 / b start.
+    // Shifts by 32 yield zero, so the lookup reads the first input byte.
+    const uint32 raster_loop[]={0x7cc05430,0x7c0700ae,0x7cc60214,0x4bfffff4};
     if (bench.store) ctr()=bench.warm+bench.rounds+1;
     if (bench.floating) { fpr(6)=0; fpr(1)=1; fpscr()=0; }
-	for (unsigned i=0;i<6;i++) {
+	for (unsigned i=0;i<(bench.raster?4u:6u);i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
-        const uint32 *program=bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
+        const uint32 *program=bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         uint32 be=__builtin_bswap32(program[i]);
 		memcpy(RAMBaseHost+65536+i*4,&be,4);
 	}
 	regs().gpr[4]=RAMBase+8188;
 	regs().gpr[5]=4;
 	regs().gpr[6]=0;
-	regs().gpr[7]=4;
+	regs().gpr[7]=bench.raster?RAMBase+8192:4;
+    if (bench.raster) regs().gpr[10]=32;
 	regs().gpr[8]=3;
 	entry=bench.start_pc;
 #endif
@@ -771,6 +775,22 @@ void powerpc_cpu::execute(uint32 entry)
 			bi->min_pc = bi->pc;
 			bi->max_pc = dpc;
 			bi->size = di - bi->di;
+#if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
+			// A new lifetime even if both descriptor and instruction storage
+			// were reused. The native slots are local to this same thread.
+			static thread_local uint64 serial;
+			bi->decode_id=++serial;
+			bi->probes=0;
+			if (bi->size>2 && bi->end_pc-bi->pc==4*(bi->size-1)) {
+				uint32 op=bi->di[0].opcode, next=bi->di[1].opcode;
+				if (a64leaf::TransferBlock::entry(op,next)) bi->probes|=1;
+				if (bi->size>=4 && a64leaf::PBlock::raster_entry(op,next)) bi->probes|=2;
+				if ((op>>26==32 && (next>>26==32 || a64leaf::PBlock::rotate(next))) ||
+					a64leaf::PBlock::indexed(op) ||
+					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
+				if (op>>26==63) bi->probes|=8;
+			}
+#endif
 			my_block_cache.add_to_cl_list(bi);
 			my_block_cache.add_to_active_list(bi);
 			decode_cache_p += bi->size;
@@ -800,14 +820,12 @@ void powerpc_cpu::execute(uint32 entry)
 				static thread_local auto mode = a64leaf::mode();
 				const bool expanded=mode==a64leaf::Verify || mode==a64leaf::Transfers ||
 					mode==a64leaf::Combined;
-				const bool raster=expanded && bi->size>=4 &&
-					a64leaf::PBlock::raster_entry(bi->di[0].opcode,bi->di[1].opcode);
-				if (expanded && bi->size>2 && a64leaf::TransferBlock::entry(bi->di[0].opcode,bi->di[1].opcode) &&
-					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
+				const bool raster=expanded && (bi->probes&2);
+				if (expanded && (bi->probes&1) && !is_logging()) {
 					static thread_local a64leaf::TransferBlock transfers[256];
 					auto &tx=transfers[((pc()>>2)^(pc()>>10))&255];
 					a64leaf::TransferBlock::Args args;
-					if (tx.ready(bi->di,bi->size)) {
+					if (tx.ready(bi->di,bi->size,bi->decode_id)) {
 						bool checking=mode==a64leaf::Verify;
 						if (tx.prepare(args,regs().gpr,RAMBaseHost,RAMBase,RAMSize,decoded_pages,checking)) {
 							uint32 shadow[32];
@@ -844,8 +862,7 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 						}
 					}
-				} else if (mode!=a64leaf::Off && mode!=a64leaf::Transfers && bi->size>2 && bi->di[0].opcode>>26==63 &&
-					!is_logging() && bi->end_pc-bi->pc==4*(bi->size-1)) {
+				} else if ((bi->probes&8) && mode!=a64leaf::Off && mode!=a64leaf::Transfers && !is_logging()) {
 					static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
 					static thread_local a64leaf::FBlock floating[64];
 					auto &fp=floating[(pc()>>2)&63];
@@ -906,19 +923,14 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 						}
 					}
-				} else if (bi->size > 2 && (raster || (mode!=a64leaf::Transfers &&
-					((bi->di[0].opcode>>26==32 &&
-					(bi->di[1].opcode>>26==32 || a64leaf::PBlock::rotate(bi->di[1].opcode))) ||
-					a64leaf::PBlock::indexed(bi->di[0].opcode) ||
-					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(bi->di[0].opcode))))) &&
-					mode != a64leaf::Off && !is_logging() &&
-					bi->end_pc - bi->pc == 4*(bi->size-1)) {
+				} else if ((raster || (mode!=a64leaf::Transfers && (bi->probes&4))) &&
+					mode!=a64leaf::Off && !is_logging()) {
 					// Keep raster prefixes out of the legacy cache so verifier and
 					// isolated runs see the same raster collisions.
 					static thread_local a64leaf::PBlock blocks[512];
 					unsigned slot=((pc()>>2)^(pc()>>10))&255;
 					auto &block=blocks[slot+(raster?256:0)];
-					if (block.ready(bi->di,bi->size,raster) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
+					if (block.ready(bi->di,bi->size,raster,bi->decode_id) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
 						bool sample=mode==a64leaf::Adaptive && block.cost.trial();
 						bool checking=sample || mode==a64leaf::Verify;
 						uint32 shadow[32], *file=regs().gpr, link=lr(), count=ctr();
@@ -959,10 +971,36 @@ void powerpc_cpu::execute(uint32 entry)
 								pc()=next;
 								lr()=link;
 								if (block.conditional) ctr()=count;
-								// Only re-enter a complete store-free direct self-loop.
-								// Address inputs, PC and LR remain invariant. Read RAM
-								// anew and yield to every pending interrupt or invalidation.
-								if (block.branch && next==bi->pc && block.stable_address) {
+								// Only re-enter complete self-loops. Read RAM anew and
+								// yield to pending interrupts and invalidation.
+								if (raster && block.branch && next==bi->pc) {
+									// No stores. Each lap checks all RAM accesses before
+									// committing. A failed guard resumes at that lap's PC.
+									for (unsigned lap=1;lap<8 && pc()==bi->pc &&
+										 spcflags().empty();++lap) {
+#ifdef MACEMU_FIXED_WORK
+										if (bench.completed+1==(bench.completed<bench.warm?
+											bench.warm:bench.warm+bench.rounds)) break;
+#endif
+										next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,
+											ok,nullptr,nullptr,&count,0,&carry);
+										if (!ok) break;
+										if (block.writes_carry) xer().set_ca(carry);
+										if (block.conditional) ctr()=count;
+										pc()=next;
+										block_ops+=prefix;
+										render_ops+=prefix;
+										chained_ops+=prefix;
+										block_loads+=block.loads;
+										conditional_ops+=block.conditional;
+#ifdef MACEMU_COUNT_GUEST
+										guest_executed+=prefix;
+#endif
+#ifdef MACEMU_FIXED_WORK
+										++bench.completed;
+#endif
+									}
+								} else if (block.branch && next==bi->pc && block.stable_address) {
 									unsigned extra=0;
 #ifdef MACEMU_FIXED_WORK
 									if (bench.completed+32<=(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds))

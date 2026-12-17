@@ -15,9 +15,9 @@ struct FixedWork {
     const char *kind=getenv("MACEMU_BENCH_CASE");
     bool selected(const char *s) const { return kind && !strcmp(kind,s); }
 #ifdef SHEEPSHAVER
-    const bool store=selected("store"), floating=selected("float");
+    const bool store=selected("store"), floating=selected("float"), raster=selected("raster");
 #else
-    const bool indexed=selected("indexed"), post=selected("post");
+    const bool indexed=selected("indexed"), stream=selected("stream"), post=stream || selected("post");
 #endif
     unsigned completed=0;
     uint32_t start_pc;
@@ -55,9 +55,11 @@ struct FixedWork {
         uint32_t ref=0;
         for (unsigned i=0;i<completed;i++) {
 #ifdef SHEEPSHAVER
+            if (raster) { ref+=input>>24; continue; }
             if (store) { ref=(ref+5)*3+1; continue; }
             if (floating) { ++ref; continue; }
 #else
+            if (stream) { ref+=(i&255); continue; }
             if (indexed || post) { ref+=input>>24; continue; }
 #endif
             if (rotate) {

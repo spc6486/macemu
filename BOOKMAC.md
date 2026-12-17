@@ -358,3 +358,15 @@ Compare `via_retries`, guest ticks, frame gaps and audio with each wait
 setting. Confirm that a serviced request is not redelivered. Include
 guest resets, shutdown, audio and serial activity in longer testing
 before considering this change for a default build.
+
+For the dedicated diskless fixed-work builds, set MACEMU_BENCH_CASE=stream
+on Basilisk II for a sequential postincrement scan, or use post for the
+per-byte rewind control. On SheepShaver, MACEMU_BENCH_CASE=raster tests
+a guarded byte lookup self-loop. The runner selects transfers for that
+native case. See ARM64-RESULTS.md for the measured regressions.
+
+The PPC fast lookup assumes an immutable decode entry for its lifetime.
+Reassign its thread-local serial on every decode, including storage reuse.
+Frame reference reuse requires unchanged host mapping, guest RAM extent,
+stack and TOC. Recheck code-page protection before every store. A cache
+hit never substitutes previously read data for a new guest memory read.

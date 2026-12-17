@@ -648,24 +648,30 @@ struct PBlock {
         }
         return page.seal(w.p);
     }
+    uint64_t matched=0;
     template<class Decoded>
-    bool ready(const Decoded *di,unsigned size,bool raster=false) {
+    bool ready(const Decoded *di,unsigned size,bool raster=false,uint64_t id=0) {
         if (!size || page.failed) return false;
         if (n) {
             if (branch ? size!=n : size<=n) return miss();
+            if (id && id==matched) { misses=0; return true; }
             for (unsigned i=0;i<n;i++) if (ops[i]!=di[i].opcode) return miss();
+            matched=id;
             misses=0;
             return true;
         }
         if (++hits<32) return false;
         cost=Cost{};
-        hits=loads=store_width=0; branch=conditional=false; writes_carry=false; guarded=raster || arithmetic_entry(di[0].opcode);
+        matched=0; hits=loads=store_width=0; branch=conditional=false; writes_carry=false; guarded=raster || arithmetic_entry(di[0].opcode);
         bool base_valid=true;
         Word touched=0;
         for (unsigned i=0;i<size && i<=limit;i++) {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
-            // Leave pixel writes and the final branch to the interpreter.
-            if (raster && (store_size(op) || i+1==size)) break;
+            // Leave pixel writes to the interpreter.
+            if (raster && store_size(op)) break;
+            // Consume only a direct self-edge or BDNZ to this prefix.
+            if (raster && i+1==size && op!=(0x48000000u|((0u-4*i)&0x03fffffc)) &&
+                op!=(0x42000000u|((0u-4*i)&0xfffc))) break;
             if (i && (k==18 || k==16) && i+1==size) {
                 branch=true; conditional=k==16; n++; break;
             }
@@ -673,7 +679,7 @@ struct PBlock {
             if (__builtin_popcount(touched|operands(op))>12) break;
             if (raster) {
                 // Track outputs across instructions. LWZU writes both
-                // fields. No raster block chains or stages pixel stores.
+                // fields. Raster blocks never stage pixel stores.
                 bool ra=rotate(op) || k==24 || k==25 ||
                     (k==31 && (xo==888 || xo==632 || xo==56 || xo==48 || xo==1072));
                 touched|=k==33?operands(op):Word(1)<<((op>>(ra?16:21))&31);
@@ -758,10 +764,20 @@ struct TransferBlock {
     static_assert(sizeof(Ref)==16,"AArch64 transfer layout");
     struct Access { unsigned ra,rb,bytes; Word disp; bool indexed,store; };
     struct Args {
+        Ref *cached;
         Ref refs[limit];
         // Verification maps stores and reads on the same page to one copy.
         uint8_t *original[limit];
     };
+    // Stack prefixes normally use only SP and TOC. Cache checked
+    // references, never contents or permission to write decoded pages.
+    struct FrameMap {
+        Ref refs[limit];
+        uint8_t *host=nullptr;
+        Word base,size,sp,toc;
+        unsigned stores;
+    } map;
+    bool frame_only=false;
     Word ops[limit]={};
     Access access[limit]={};
     Page page;
@@ -917,26 +933,34 @@ struct TransferBlock {
         *w.p++=ret;
         return page.seal(w.p);
     }
-    template<class D> bool ready(const D *di,unsigned size) {
+    uint64_t matched=0;
+    template<class D> bool ready(const D *di,unsigned size,uint64_t id=0) {
         if (page.failed || size<3) return false;
         if (n) {
+            if (id && id==matched && size>n) { misses=0; return true; }
             bool same=size>n;
             for (unsigned i=0;same && i<n;i++) same=di[i].opcode==ops[i];
             if (!same) {
                 if (++misses>=8192) n=hits=misses=0;
                 return false;
             }
+            matched=id;
             misses=0;
             return true;
         }
         if (++hits<32) return false;
+        matched=0;
         hits=fp_count=loads=0;
         prologue=di[0].opcode==0x7c0802a6;
         epilogue=frame_entry(di[0].opcode,di[1].opcode);
+        map.host=nullptr;
+        frame_only=epilogue || prologue;
         if (epilogue) return restore_frame(di,size);
         multiple=packing=false;
         Word dirty=0;
         while (n<limit && n+1<size && decode(di[n].opcode,dirty)) {
+            const Access &r=access[n];
+            if (r.indexed || r.ra>2) frame_only=false;
             ops[n]=di[n].opcode;
             ++n;
         }
@@ -944,9 +968,27 @@ struct TransferBlock {
         return compile();
     }
     bool prepare(Args &args,const Word *regs,uint8_t *host,Word base,Word size,
-                 const Word *decoded,bool checking) const {
+                 const Word *decoded,bool checking) {
         if (!host || !decoded || (base&4095) || (size&4095) || size<=4096 ||
             base>~Word(0)-(size-1)) return false;
+        args.cached=nullptr;
+        if (frame_only && map.host==host && map.base==base && map.size==size &&
+            map.sp==regs[1] && map.toc==regs[2]) {
+            for (unsigned mask=map.stores;mask;mask&=mask-1) {
+                Word addr=map.refs[__builtin_ctz(mask)].addr;
+                if (decoded[addr>>17]&(Word(1)<<((addr>>12)&31))) return false;
+            }
+            if (!checking) { args.cached=map.refs; return true; }
+            memcpy(args.refs,map.refs,n*sizeof(Ref));
+        } else {
+            if (!validate(args,regs,host,base,size,decoded)) return false;
+        }
+        if (checking) mirror_stores(args);
+        return true;
+    }
+    bool validate(Args &args,const Word *regs,uint8_t *host,Word base,Word size,
+                  const Word *decoded) {
+        unsigned stores=0;
         for (unsigned i=0;i<n;i++) {
             const Access &r=access[i];
             if (!r.bytes) { args.refs[i]={}; continue; }
@@ -956,24 +998,30 @@ struct TransferBlock {
             if (off<4096 || off>=size || (off&(align-1)) ||
                 (off&4095)>4096-r.bytes) return false;
             if (r.store && (decoded[addr>>17]&(Word(1)<<((addr>>12)&31)))) return false;
+            if (r.store) stores|=1u<<i;
             args.refs[i]={host+off,addr};
         }
-        if (checking) {
-            static thread_local uint8_t mirror[limit][4096];
-            for (unsigned i=0;i<n;i++) args.original[i]=args.refs[i].ptr;
-            for (unsigned i=0;i<n;i++) {
-                Ref &r=args.refs[i];
-                if (!access[i].store || r.ptr!=args.original[i]) continue;
-                memcpy(mirror[i],r.ptr-(r.addr&4095),4096);
-                for (unsigned j=0;j<n;j++)
-                    if ((args.refs[j].addr>>12)==(r.addr>>12))
-                        args.refs[j].ptr=mirror[i]+(args.refs[j].addr&4095);
-            }
+        if (frame_only) {
+            memcpy(map.refs,args.refs,n*sizeof(Ref));
+            map.base=base; map.size=size; map.sp=regs[1]; map.toc=regs[2];
+            map.host=host; map.stores=stores;
         }
         return true;
     }
+    void mirror_stores(Args &args) const {
+        static thread_local uint8_t mirror[limit][4096];
+        for (unsigned i=0;i<n;i++) args.original[i]=args.refs[i].ptr;
+        for (unsigned i=0;i<n;i++) {
+            Ref &r=args.refs[i];
+            if (!access[i].store || r.ptr!=args.original[i]) continue;
+            memcpy(mirror[i],r.ptr-(r.addr&4095),4096);
+            for (unsigned j=0;j<n;j++)
+                if ((args.refs[j].addr>>12)==(r.addr>>12))
+                    args.refs[j].ptr=mirror[i]+(args.refs[j].addr&4095);
+        }
+    }
     void execute(Word *file,void *fpr,Args &args,Word link=0,Word cr=0) const {
-        reinterpret_cast<void(*)(Word*,void*,Ref*,Word,Word)>(page.code)(file,fpr,args.refs,link,cr);
+        reinterpret_cast<void(*)(Word*,void*,Ref*,Word,Word)>(page.code)(file,fpr,args.cached?args.cached:args.refs,link,cr);
         if (epilogue) file[1]+=frame;
     }
     bool matches(const Args &args) const {

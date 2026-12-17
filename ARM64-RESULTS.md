@@ -361,3 +361,38 @@ checked the link register and carry. Screen update rates were close,
 power differences were small and CPU use stayed similar. There is no
 demonstrated application speedup. Profile dispatch, opcode matching and
 address preflight with fixed guest work before widening the decoder.
+
+### BookMac fixed-work comparison, 17 December 2026
+
+Compared with 0500b8bc. Five timed runs per mode and one verifier run per
+case. Each run uses 50,000 warmup iterations followed by 2,000,000 guest
+iterations. Median thread CPU milliseconds at a 1.8 GHz maximum. Every
+checksum matched and all verifier error counts were zero. No active
+throttle flags at the case boundaries in the final series.
+
+| Guest workload | Previous native | Revised interpreter | Revised native |
+| --- | ---: | ---: | ---: |
+| 68K loop | 123.61 | 190.40 | 84.33 |
+| 68K rotate | 111.30 | 146.71 | 68.59 |
+| 68K indexed byte | 113.81 | 125.88 | 78.60 |
+| 68K postincrement with rewind | 107.34 | 113.46 | 131.07 |
+| 68K sequential bytes | — | 115.58 | 80.68 |
+| PPC loop | 9.14 | 62.60 | 8.56 |
+| PPC rotate | 12.57 | 76.85 | 11.96 |
+| PPC store | 10.52 | 71.25 | 9.93 |
+| PPC floating point | 93.04 | 78.27 | 85.78 |
+| PPC raster lookup | — | 43.50 | 93.48 |
+
+The old 68K fixed-work harness disabled chaining even for cases where it
+could run in a normal build. The new harness observes warmup and exit
+boundaries during chaining. Changes in that column include the harness
+difference. The post case deliberately resets A0 after every byte. The
+stream case checks a changing byte pattern and the pointer at each
+dispatch boundary. Neither the frame-address cache nor opcode matching
+was timed in isolation. No game throughput or power gain is established.
+Keep the raster, float and short postincrement cases experimental.
+
+The separate stability-755 candidate had a guest illegal instruction on
+quit in one Duke run following a naturally repaired stale return. The
+causal link is unknown. Five instrumented repeats and a test injecting
+44 stale returns exited cleanly. Keep both branches out of production.

@@ -1582,6 +1582,12 @@ void m68k_do_execute (void)
     regs.regs[0]=0;
     regs.regs[3]=0xffff;
     regs.regs[8]=RAMBaseMac+8192;
+    if (bench.stream) {
+        if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
+        regs.regs[8]=RAMBaseMac+131072;
+        for (unsigned i=0;i<bench.warm+bench.rounds;i++)
+            WriteMacInt8(regs.regs[8]+i,uint8(i));
+    }
     regs.regs[1]=0;
     regs.regs[2]=4;
     m68k_setpc(bench.start_pc);
@@ -1673,23 +1679,36 @@ void m68k_do_execute (void)
 						mode=a64leaf::Off;
 					}
 				} else {
-#ifndef MACEMU_FIXED_WORK
-					// Chain a bounded self-edge. Recheck code, IRQs and
-					// tick budget. Only reuse a fixed address or no RAM.
-					if (b.base<0 || (!b.extended && !b.post(b.words[0]))) {
-						for (unsigned lap=1;lap<8 && target==pc && !regs.spcflags &&
-							 emulated_ticks+2*b.count()<65536 && b.ready(fetch);++lap) {
-							target=pc+b.run(file,data,nz,&x,&vc);
-							emulated_ticks+=b.count();
-							chained_ops+=b.count();
-							block_ops+=b.count();
-							if (data) ++block_loads;
-#ifdef MACEMU_COUNT_GUEST
-							guest_executed+=b.count();
+					// The initial address was checked before execution. Reuse
+					// its mapping only on an exact effective-address match.
+					// Read guest data and recheck guest code on every lap.
+					for (unsigned lap=1;lap<8 && target==pc && !regs.spcflags &&
+						 emulated_ticks+2*b.count()<65536; ++lap) {
+#ifdef MACEMU_FIXED_WORK
+						// The postincrement harness rewinds A0 on every lap.
+						if ((bench.post && !bench.stream) || bench.completed+1==
+							(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds)) break;
 #endif
+						if (!b.ready(fetch)) break;
+						if (data && b.address(file)!=RAMBaseMac+uint32(data-RAMBaseHost)) {
+							data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,file);
+							if (!data) break;
 						}
-					}
+						target=pc+b.run(file,data,nz,&x,&vc);
+						emulated_ticks+=b.count();
+						chained_ops+=b.count();
+						block_ops+=b.count();
+						if (data) ++block_loads;
+                        dbra_ops+=b.dbra;
+                        byte_reads+=data && b.words[0]>>12==1;
+                        post_reads+=b.post(b.words[0]);
+#ifdef MACEMU_FIXED_WORK
+						++bench.completed;
 #endif
+#ifdef MACEMU_COUNT_GUEST
+						guest_executed+=b.count();
+#endif
+					}
 					SET_XFLG(x);
 					SET_NFLG(nz>>31);
 					SET_ZFLG(!nz);
@@ -1711,9 +1730,17 @@ void m68k_do_execute (void)
 block_done:
 #ifdef MACEMU_FIXED_WORK
 	if (m68k_getpc()==bench.start_pc) {
-        if (bench.post) {
+        if (bench.stream) {
+            if (regs.regs[8]!=RAMBaseMac+131072+bench.completed+1) _Exit(6);
+        } else if (bench.post) {
             if (regs.regs[8]!=RAMBaseMac+8193) _Exit(6);
             regs.regs[8]=RAMBaseMac+8192;
+    if (bench.stream) {
+        if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
+        regs.regs[8]=RAMBaseMac+131072;
+        for (unsigned i=0;i<bench.warm+bench.rounds;i++)
+            WriteMacInt8(regs.regs[8]+i,uint8(i));
+    }
         }
 		bench.step(m68k_getpc(),regs.regs[1],block_ops,block_errors);
     }
