@@ -17,4 +17,10 @@ inline bool stale_native_area(uint32_t base, uint32_t saved, uint32_t current,
                               uint32_t m68k) {
     return saved == base + 0x1400 && m68k == base + 0x1100 && current == m68k;
 }
+
+// In this Old World save frame, r25 carries the emulated 68K SR high
+// byte. Restrict recovery to the level-one mask left by the aborted IRQ.
+inline bool stale_native_level(uint32_t before, uint32_t after) {
+    return before == 0x820 && after == 0x821;
+}
 #endif

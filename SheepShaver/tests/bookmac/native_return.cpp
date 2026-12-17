@@ -15,5 +15,10 @@ int main() {
     assert(!stale_native_area(base,native,m68k,0));
     assert(!stale_native_area(base,native,0,m68k));
     assert(!stale_native_area(base,native+4,m68k,m68k));
+    assert(stale_native_level(0x820,0x821));
+    assert(!stale_native_level(0x821,0x821));
+    assert(!stale_native_level(0x820,0x822));
+    assert(!stale_native_level(0x820,0x820));
+    assert(!stale_native_level(0x020,0x021));
     puts("PASS guarded native interrupt return");
 }
