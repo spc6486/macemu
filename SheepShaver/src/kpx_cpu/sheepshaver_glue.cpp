@@ -987,6 +987,7 @@ void HandleInterrupt(powerpc_registers *r)
 		if (r->gpr[1] != KernelDataAddr) {
 
 			const uint32 saved_context = ReadMacInt32(KERNEL_DATA_BASE + 0x660);
+			const uint32 saved_area = ReadMacInt32(KERNEL_DATA_BASE + 0x65c);
 			// Prepare for 68k interrupt level 1
 			WriteMacInt16(ReadMacInt32(KERNEL_DATA_BASE + 0x67c), 1);
 			WriteMacInt32(ReadMacInt32(KERNEL_DATA_BASE + 0x658) + 0xdc,
@@ -1002,13 +1003,17 @@ void HandleInterrupt(powerpc_registers *r)
 
 			// The CPU caller restores the interrupted PPC register file.
 			// A stale 68K context here sends the next mixed-mode trap
-			// down the ROM fatal path. Restore only its matching mode
-			// and context word. Leave queued IRQs and nesting alone.
+			// down the ROM fatal path. Restore its matching register
+			// area before publishing native mode. Leave IRQs alone.
 			if (ROMType != ROMTYPE_NEWWORLD && stale_native_return(
 					ReadMacInt32(ROMBase + 0x312a70), saved_context,
 					ReadMacInt32(KERNEL_DATA_BASE + 0x660),
 					ReadMacInt32(XLM_RUN_MODE) == MODE_68K,
 					ReadMacInt32(XLM_IRQ_NEST))) {
+				if (stale_native_area(KERNEL_DATA_BASE, saved_area,
+						ReadMacInt32(KERNEL_DATA_BASE + 0x65c),
+						ReadMacInt32(KERNEL_DATA_BASE + 0x658)))
+					WriteMacInt32(KERNEL_DATA_BASE + 0x65c, saved_area);
 				WriteMacInt32(KERNEL_DATA_BASE + 0x660, saved_context);
 				WriteMacInt32(XLM_RUN_MODE, MODE_NATIVE);
 				++native_return_repairs;
