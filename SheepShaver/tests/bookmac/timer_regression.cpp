@@ -23,6 +23,27 @@ static void arm(unsigned delay, long ns=0) {
 #endif
 int main() {
 #ifdef PRECISE_TIMING_POSIX
+    for (unsigned i=0; i<1000; ++i) {
+        TMDesc *last = new TMDesc{};
+        TMDesc *middle = new TMDesc{};
+        middle->next = last;
+        tmDescList = new TMDesc{};
+        tmDescList->next = middle;
+        TimerWalk outer;
+        TMDesc *first = outer.take();
+        {
+            TimerWalk nested;
+            assert(nested.take()==first);
+            free_desc(first);
+            free_desc(middle);
+            assert(nested.take()==last && !nested.take());
+        }
+        assert(outer.take()==last);
+        TimerWalk reset;
+        TimerReset();
+        assert(!reset.take() && !outer.take());
+    }
+    puts("PASS 1000 nested timer removals and resets");
     for (unsigned round=0;round<20;round++) {
         TimerInit();
         assert(timer_thread_active);

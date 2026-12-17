@@ -58,6 +58,23 @@ struct TMDesc {
 
 static TMDesc *tmDescList;
 
+// Guest callbacks may remove themselves, a later task or the entire
+// queue. Track suspended walks on the emulation thread, including nested
+// dispatch. New tasks are prepended and wait until the next interrupt.
+struct TimerWalk {
+	static TimerWalk *active;
+	TimerWalk *outer;
+	TMDesc *next;
+	TimerWalk() : outer(active), next(tmDescList) { active = this; }
+	~TimerWalk() { active = outer; }
+	TMDesc *take() {
+		TMDesc *item = next;
+		if (item) next = item->next;
+		return item;
+	}
+};
+TimerWalk *TimerWalk::active = NULL;
+
 #if PRECISE_TIMING
 #ifdef PRECISE_TIMING_BEOS
 static thread_id timer_thread = -1;
@@ -90,6 +107,8 @@ static void *timer_func(void *arg);
 
 inline static void free_desc(TMDesc *desc)
 {
+	for (TimerWalk *w = TimerWalk::active; w; w = w->outer)
+		if (w->next == desc) w->next = desc->next;
 	if (desc == tmDescList) {
 		tmDescList = desc->next;
 	} else {
@@ -255,6 +274,8 @@ void TimerReset(void)
 	wakeup_time = wakeup_time_max;
 	publish_deadline();
 #endif
+	for (TimerWalk *w = TimerWalk::active; w; w = w->outer)
+		w->next = NULL;
 	TMDesc *desc = tmDescList;
 	while (desc) {
 		TMDesc *next = desc->next;
@@ -543,9 +564,8 @@ void TimerInterrupt(void)
 	// Look for active TMTasks that have expired
 	tm_time_t now;
 	timer_current_time(now);
-	TMDesc *desc = tmDescList;
-	while (desc) {
-		TMDesc *next = desc->next;
+	TimerWalk walk;
+	while (TMDesc *desc = walk.take()) {
 		uint32 tm = desc->task;
 		if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
@@ -557,14 +577,13 @@ void TimerInterrupt(void)
 			uint32 addr = ReadMacInt32(tm + tmAddr);
 			if (addr) {
 				D(bug("Calling TimeTask %08lx, addr %08lx\n", tm, addr));
-				M68kRegisters r;
+				M68kRegisters r = {};
 				r.a[0] = addr;
 				r.a[1] = tm;
 				Execute68k(r.a[0], &r);
 				D(bug(" returned from TimeTask\n"));
 			}
 		}
-		desc = next;
 	}
 
 #if PRECISE_TIMING
