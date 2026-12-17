@@ -19,10 +19,23 @@ struct Writer {
     void load(unsigned r,unsigned g) { reload[r-3]=p; *p++=0xb9400000|(g<<10)|r; }
     void save(unsigned r,unsigned g) { *p++=0xb9000000|(g<<10)|r; }
     unsigned owners[12]={}, used=0;
-    Word dirty=0;
+    Word dirty=0, pinned=0;
+    bool exhausted=false;
     unsigned reg(unsigned guest,bool read=true) {
         for (unsigned i=0;i<used;i++) if (owners[i]==guest) return i+3;
-        // PPC decode stops before a thirteenth distinct register.
+        // Raster blocks can recycle clean inputs. Keep every modified
+        // value until the final RAM check and pin this instruction's
+        // operands, including any aliased destination.
+        if (used==12) {
+            for (unsigned i=0;pinned && i<used;i++) {
+                if ((dirty|pinned)&(Word(1)<<owners[i])) continue;
+                owners[i]=guest;
+                if (read) load(i+3,guest);
+                return i+3;
+            }
+            exhausted=true;
+            return 3; // discard the unpublished block
+        }
         owners[used++]=guest;
         if (read) load(used+2,guest);
         return used+2;
@@ -471,7 +484,12 @@ struct PBlock {
         return !(op&1) && (op>>26==20 || op>>26==21);
     }
     static bool load_op(Word op) { return op>>26==32 || indexed(op); }
-    bool compile() {
+    static Word operands(Word op) {
+        Word mask=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
+        if (op>>26==31) mask|=Word(1)<<((op>>11)&31);
+        return mask;
+    }
+    bool compile(bool raster) {
         // At most 18 words per guarded load plus register loads and spills.
         Word *start=page.begin(256);
         if (!start) return false;
@@ -486,6 +504,7 @@ struct PBlock {
         };
         for (unsigned i=0;i<n-unsigned(branch);i++) {
             Word op=ops[i], k=op>>26, d=(op>>21)&31, a=(op>>16)&31, b=(op>>11)&31;
+            if (raster) w.pinned=operands(op);
             if (guarded && (k==33 || byte_load(op) || store_size(op))) {
                 if (store_size(op)) store_begin=w.p;
                 // Compute the effective address in guest width. No guest
@@ -570,6 +589,7 @@ struct PBlock {
             }
         }
         unsigned a=(ops[0]>>16)&31, b=(ops[0]>>11)&31;
+        if (w.exhausted) return false;
         stable_address=!conditional && !guarded && loads && (!a || !(w.dirty&(Word(1)<<a))) &&
                        (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
         Word *body_end=w.p;
@@ -650,9 +670,14 @@ struct PBlock {
                 branch=true; conditional=k==16; n++; break;
             }
             if (store_width || i==limit || i+1==size) break;
-            touched|=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
-            if (k==31) touched|=Word(1)<<((op>>11)&31);
-            if (__builtin_popcount(touched)>12) break;
+            if (__builtin_popcount(touched|operands(op))>12) break;
+            if (raster) {
+                // Track outputs across instructions. LWZU writes both
+                // fields. No raster block chains or stages pixel stores.
+                bool ra=rotate(op) || k==24 || k==25 ||
+                    (k==31 && (xo==888 || xo==632 || xo==56 || xo==48 || xo==1072));
+                touched|=k==33?operands(op):Word(1)<<((op>>(ra?16:21))&31);
+            } else touched|=operands(op);
             if (store_size(op) && (guarded || byte_load(ops[0]))) {
                 if ((op&64) && !(op&0x1f0000)) break;
                 store_width=store_size(op);
@@ -679,7 +704,7 @@ struct PBlock {
             else break;
         }
         if ((guarded && !store_width && (!loads || n<(raster?3u:5u))) || n<2 || (indexed(ops[0]) && n<3)) { n=0; return false; }
-        return compile();
+        return compile(raster);
     }
     void execute(Word *file, const uint8_t *data) const {
         reinterpret_cast<void(*)(Word*,const void*)>(page.code)(file,data);

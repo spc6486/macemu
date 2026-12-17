@@ -454,6 +454,34 @@ int main() {
             assert(carry==2 && g[0]==179 && g[31]==c+b);
         }
     }
+    {
+        // Two texture lookups after LWZU and three shifts. This block
+        // exceeds twelve inputs. A late guard must undo all register work.
+        Insn code[]={{0x7fdeea14},{0x7cbc19d6},{0x7cdb19d6},{0x7cb42a14},
+            {0x7cd53214},{0x849ffffc},{0x7ca0cc30},{0x7cd3bc30},{0x7c03c030},
+            {0x7e73d214},{0x7c0398ae},{0x7c0400ae},{0x7c12b1ee},{0x4200ffac}};
+        PBlock raster;
+        for(int i=0;i<32;i++) raster.ready(code,14,true);
+        assert(raster.n==12 && raster.loads==3);
+        for(int i=0;i<10000;i++) {
+            for(auto &v:g) v=rand();
+            g[31]=4100;g[25]=g[23]=26;g[24]=6;g[26]=4120;
+            Word x=g[20]+g[28]*g[3],y=g[21]+g[27]*g[3],sum=g[30]+g[29];
+            Word u=(x>>26)<<6,v=(y>>26)+g[26];
+            if (u+v>=8000) {g[26]-=256;v-=256;}
+            mem[u+v]=131;mem[7131]=19;
+            Word expected[32];memcpy(expected,g,sizeof expected);
+            memset(mem+4096,0,4);
+            assert(raster.run(100,g,lr,mem,0,sizeof mem,ok)==100 && !ok);
+            assert(!memcmp(g,expected,sizeof expected));
+            mem[4098]=7000>>8;mem[4099]=7000&255;
+            expected[31]=4096;expected[4]=7000;expected[30]=sum;
+            expected[5]=x;expected[6]=y;expected[3]=u;expected[19]=v;
+            expected[0]=mem[7000+mem[u+v]];
+            assert(raster.run(100,g,lr,mem,0,sizeof mem,ok)==148 && ok);
+            assert(!memcmp(g,expected,sizeof expected));
+        }
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
