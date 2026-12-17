@@ -988,6 +988,7 @@ void HandleInterrupt(powerpc_registers *r)
 
 			const uint32 saved_context = ReadMacInt32(KERNEL_DATA_BASE + 0x660);
 			const uint32 saved_area = ReadMacInt32(KERNEL_DATA_BASE + 0x65c);
+			const uint32 saved_level = ReadMacInt32(KERNEL_DATA_BASE + 0x12cc);
 			// Prepare for 68k interrupt level 1
 			WriteMacInt16(ReadMacInt32(KERNEL_DATA_BASE + 0x67c), 1);
 			WriteMacInt32(ReadMacInt32(KERNEL_DATA_BASE + 0x658) + 0xdc,
@@ -1012,8 +1013,13 @@ void HandleInterrupt(powerpc_registers *r)
 					ReadMacInt32(XLM_IRQ_NEST))) {
 				if (stale_native_area(KERNEL_DATA_BASE, saved_area,
 						ReadMacInt32(KERNEL_DATA_BASE + 0x65c),
-						ReadMacInt32(KERNEL_DATA_BASE + 0x658)))
+						ReadMacInt32(KERNEL_DATA_BASE + 0x658))) {
+					// The abandoned 68K interrupt may still mask level one.
+					// Preserve all other status bits and queued interrupts.
+					if (stale_native_level(saved_level, ReadMacInt32(KERNEL_DATA_BASE + 0x12cc)))
+						WriteMacInt32(KERNEL_DATA_BASE + 0x12cc, saved_level);
 					WriteMacInt32(KERNEL_DATA_BASE + 0x65c, saved_area);
+				}
 				WriteMacInt32(KERNEL_DATA_BASE + 0x660, saved_context);
 				WriteMacInt32(XLM_RUN_MODE, MODE_NATIVE);
 				++native_return_repairs;
