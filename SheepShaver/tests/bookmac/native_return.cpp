@@ -20,5 +20,14 @@ int main() {
     assert(!stale_native_level(0x820,0x822));
     assert(!stale_native_level(0x820,0x820));
     assert(!stale_native_level(0x020,0x021));
+    assert(nested_irq_level(0x820)==0x821);
+    assert(nested_irq_level(0x20)==0x21);
+    assert(nested_irq_level(0xabc00020)==0xabc00021);
+    constexpr uint32_t top=0x5050ffc0, stack=0x17c6f3de;
+    assert(stale_irq_stack(top,top,top,stack,stack,0x10000000,0x8000000));
+    assert(!stale_irq_stack(top,top,stack,stack,stack,0x10000000,0x8000000));
+    assert(!stale_irq_stack(top,top,top,stack,stack+2,0x10000000,0x8000000));
+    assert(!stale_irq_stack(top,top,top,stack,stack,0x10000000,0x1000000));
+    assert(!stale_irq_stack(top,top,top,top,top,0x10000000,0x8000000));
     puts("PASS guarded native interrupt return");
 }

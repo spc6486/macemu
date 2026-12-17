@@ -23,4 +23,18 @@ inline bool stale_native_area(uint32_t base, uint32_t saved, uint32_t current,
 inline bool stale_native_level(uint32_t before, uint32_t after) {
     return before == 0x820 && after == 0x821;
 }
+// A nested level-one interrupt may change only the interrupt mask.
+// Preserve the emulator flags above the 68K status byte.
+inline uint32_t nested_irq_level(uint32_t saved) {
+    return (saved & ~7u) | 1u;
+}
+// Both copies must have moved together from the alternate IRQ stack
+// into guest RAM. The caller also verifies ROM, mode, area and level.
+inline bool stale_irq_stack(uint32_t top, uint32_t saved, uint32_t saved_r1,
+                            uint32_t current, uint32_t current_r1,
+                            uint32_t base, uint32_t size) {
+    return saved == top && saved_r1 == top && current != top &&
+           current == current_r1 && !(current & 1) &&
+           current >= base && current-base >= 4096 && current-base < size;
+}
 #endif
