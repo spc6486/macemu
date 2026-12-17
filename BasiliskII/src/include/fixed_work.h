@@ -15,7 +15,7 @@ struct FixedWork {
     const char *kind=getenv("MACEMU_BENCH_CASE");
     bool selected(const char *s) const { return kind && !strcmp(kind,s); }
 #ifdef SHEEPSHAVER
-    const bool store=selected("store"), floating=selected("float"), raster=selected("raster");
+    const bool store=selected("store"), long_fp=selected("longfp"), floating=long_fp || selected("float"), raster=selected("raster");
 #else
     const bool indexed=selected("indexed"), stream=selected("stream"), post=stream || selected("post");
 #endif

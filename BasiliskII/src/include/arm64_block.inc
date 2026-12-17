@@ -348,7 +348,8 @@ struct FBlock {
     Cost cost;
     Page page;
     unsigned n=0,hits=0;
-    Word ops[8]={};
+    static constexpr unsigned max_fp=16;
+    Word ops[max_fp]={};
     static bool math(Word op) {
         if ((op>>26)!=63 || (op&1)) return false;
         return (op&2047)==42 || (op&2047)==40 || ((op&63)==50 && !(op&0xf800));
@@ -374,13 +375,13 @@ struct FBlock {
         }
         if (++hits<32) return false;
         hits=0;
-        while(n<8 && n+1<size) {
+        while(n<max_fp && n+1<size) {
             Word op=di[n].opcode;
             if (!unary(op) && (n || !math(op))) break;
             ops[n++]=op;
         }
         if (n<2) { n=0; return false; }
-        Word *code=page.begin(48);
+        Word *code=page.begin(4*max_fp+4);
         if (!code) return false;
         Writer w(code);
         for (unsigned i=0;i<n;i++) {
@@ -391,7 +392,10 @@ struct FBlock {
                 *w.p++=xo==42?0x1e612800:xo==40?0x1e613800:0x1e610800;
                 *w.p++=0xfd000020; // save arithmetic result for FPRF
             } else {
-                *w.p++=0xfd400000|(rhs(op)<<10);
+                // STR leaves the previous result in D0. Keep every guest
+                // store visible while forwarding its bits to the next unary op.
+                if (!i || ((ops[i-1]>>21)&31)!=rhs(op))
+                    *w.p++=0xfd400000|(rhs(op)<<10);
                 if (xo==528 || xo==272) *w.p++=0x1e60c000;
                 if (xo==80 || xo==272) *w.p++=0x1e614000;
             }
