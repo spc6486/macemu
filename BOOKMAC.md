@@ -209,7 +209,8 @@ installed emulator or production monitoring profiles.
 * MACEMU_ARM64_LEAF=1 commits native results. This mode cannot report
   semantic mismatches. Leave the switch unset for interpreter comparisons.
 * MACEMU_ARM64_LEAF=transfers isolates the new SheepShaver native paths
-  for double transfers, stack frame setup, pixel packing and table reads.
+  for double transfers, stack frame setup and restoration, pixel packing
+  and table reads.
   Use verify first. It also exercises the older translator. The transfer
   verifier redirects all references to a written page to the same scratch
   copy and compares the resulting store ranges, PC, GPRs and FPR bits
@@ -218,7 +219,7 @@ installed emulator or production monitoring profiles.
 * MACEMU_ARM64_LEAF=combined adds the older native paths to transfers.
   Use only on disposable disks. Duke 3D stalled twice during early
   combined execution tests. Neither 1 nor adaptive enables the new paths.
-  fp_transfers counts double loads and stores. prologue_ops and render_ops
+  fp_transfers counts double loads and stores. prologue_ops, epilogue_ops and render_ops
   count instructions in matching prefixes, including supporting arithmetic.
   These counters overlap and must not be summed to calculate coverage.
 * MACEMU_MERGE_SPANS=1 batches adjacent changed spans on the same row.

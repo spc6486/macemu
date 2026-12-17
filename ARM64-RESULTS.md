@@ -292,3 +292,72 @@ then once with isolated rendering before the carry change. Guest ticks
 and audio callbacks continued. The interpreter control and isolated retry
 both finished. No root cause was established. Retain opt-in status and
 test repeated matched replays with independent guest progress checks.
+
+### Duke 3D interrupt recovery and matched replays, 16 December 2026
+
+Tested through ae8e0037 on BookMac. Keep translation opt-in. Use disposable
+guests for all experiments. The two interrupt fixes and the shared timer
+change can be evaluated separately from the translator.
+
+#### Freeze evidence
+
+* A combined replay took the ROM trap at 0x5046d35c with r3 = 1. The
+  interrupt trace showed the native register pointer changing from
+  0x68fff400 to 0x68fff100 after a stale return. Injecting a stale pointer,
+  mode and context caused a low-address fault with the prior repair.
+  Restoring the pointer under the existing Old World guard survived three
+  injected replays.
+* The interpreter then froze naturally on Duke. At 41 seconds a repair
+  coincided with the guest clock stopping at 5014. Pending IRQs accumulated
+  and the 68K save frame held 0x821 in r25. Reproducing that level in the
+  stale frame stopped both ticks and presentation. Correcting just the
+  level bit in the running test guest restored 59.88 ticks and 46.15
+  presents per second. Audio recovered after 355 underruns. The final
+  repair requires the known stale pointer and an exact 0x820 to 0x821
+  transition. All three injected controls (off, transfers, combined)
+  recorded one repair each, moving video, zero measured underruns and
+  clean shutdowns. The source of the original interrupted return is open.
+* A separate Doom stall had a moving Mac clock, a static framebuffer and
+  active Time Manager deadlines over 130 seconds overdue. The shared
+  POSIX implementation now publishes and waits for deadlines under the
+  same mutex. This removes unsynchronized deadline access and dependence
+  on suspend/resume signals. Both emulator regression suites exercised
+  5,000 deadline advances and 20 shutdowns apiece. The original signal
+  interleaving was not captured. Earlier silent Duke stalls could share
+  this mechanism. A separate intermediate Duke run exited unexpectedly
+  around nine seconds without a PPC fault. Its cause remains unknown.
+
+#### Final gameplay measurements
+
+Same counting binary, timing and VIA retry enabled, disposable 7.5.5
+copies, read-only games, no VNC clients. An SDL input harness selected the
+demos. Frame captures verified gameplay. The temporary CPU ceiling was
+1.8 GHz with an 85°C sampling cutoff and cooldowns. Some windows still
+reached thermal limits. The normal 2.4 GHz ceiling was restored.
+Two pairs per game in opposite order, averaged over the first 30 seconds
+of each Doom replay and 27 seconds of each Duke replay. Whole-device output
+power includes the display. Presents count SDL updates. Guest instruction
+rate includes polling and varies with game state.
+
+| Game | Mode | Presents/s | Guest M instructions/s | W | °C |
+|---|---|---:|---:|---:|---:|
+| Doom II | off | 34.94 | 73.94 | 9.50 | 82.06 |
+| Doom II | transfers | 35.58 | 71.38 | 9.42 | 82.11 |
+| Duke 3D | off | 47.80 | 83.85 | 9.73 | 82.54 |
+| Duke 3D | transfers | 48.07 | 75.95 | 9.61 | 82.31 |
+
+Ten final gameplay windows (two verifier and eight comparison runs)
+totaled about 395 seconds. They recorded zero measured underruns, zero
+verifier mismatches and no natural repairs. One Duke interpreter log
+reported eight recovered underruns outside its measured window. All
+ten returned to Finder and exited cleanly. These runs cannot establish
+long-session reliability. Basilisk II had regression testing only.
+
+The isolated translator reached 14.41–15.42% coverage in Doom and
+8.26–9.67% in Duke across the full native windows. It recycles clean
+register inputs, packs four STMW/LMW words per NEON transfer, and
+recognizes stack restoration with ADDI or ADDIC and MTLR. The verifier
+checked the link register and carry. Screen update rates were close,
+power differences were small and CPU use stayed similar. There is no
+demonstrated application speedup. Profile dispatch, opcode matching and
+address preflight with fixed guest work before widening the decoder.
