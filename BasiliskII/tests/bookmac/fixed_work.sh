@@ -22,7 +22,7 @@ printf 'rom %s\nramsize 67108864\nnocdrom true\nfloppy /dev/null\n' "$rom" >"$tm
 for mode in verify 0 1 1 0 0 1 1 0 0 1; do
     echo "$bin $mode"
     selected=$mode
-    if [[ ${MACEMU_BENCH_CASE:-} == raster && $mode == 1 ]]; then selected=transfers; fi
+    if [[ ${MACEMU_BENCH_CASE:-} == *raster && $mode == 1 ]]; then selected=transfers; fi
     MACEMU_ARM64_LEAF="$selected" timeout -k 2 18 "$bin" --nogui true --screen win/640/480 --config "$tmp/prefs" >"$tmp/run" 2>&1 ||
         { cat "$tmp/run" >&2; exit 1; }
     grep '^FIXED .* errors=0$' "$tmp/run"

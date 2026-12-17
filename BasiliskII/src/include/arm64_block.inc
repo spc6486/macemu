@@ -427,7 +427,7 @@ struct FBlock {
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
     Cost cost;
-    static constexpr unsigned limit=12;
+    static constexpr unsigned limit=16;
     Word ops[limit+1]={};
     struct Store {
         Word offset, value;
@@ -507,7 +507,7 @@ struct PBlock {
     }
     bool compile(bool raster) {
         // At most 18 words per guarded load plus register loads and spills.
-        Word *start=page.begin(256);
+        Word *start=page.begin(384);
         if (!start) return false;
         Writer w(start);
         Word *store_begin=nullptr;
@@ -691,7 +691,7 @@ struct PBlock {
             if (i && (k==18 || k==16) && i+1==size) {
                 branch=true; conditional=k==16; n++; break;
             }
-            if (store_width || i==limit || i+1==size) break;
+            if (store_width || i==(raster?limit:12u) || i+1==size) break;
             if (__builtin_popcount(touched|operands(op))>12) break;
             if (raster) {
                 // Track outputs across instructions. LWZU writes both

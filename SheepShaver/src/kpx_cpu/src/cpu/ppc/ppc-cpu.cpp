@@ -657,12 +657,13 @@ void powerpc_cpu::execute(uint32 entry)
     const uint32 raster_loop[]={0x7cc05430,0x7c0700ae,0x7cc60214,0x4bfffff4};
     if (bench.store) ctr()=bench.warm+bench.rounds+1;
     if (bench.floating) { fpr(6)=0; fpr(1)=1; fpscr()=0; }
-	for (unsigned i=0;i<(bench.long_fp?14u:bench.raster?4u:6u);i++) {
+	for (unsigned i=0;i<(bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
         const uint32 *program=bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         // Repeat the four unary operations, preserving a single FPSCR update.
         uint32 op=bench.long_fp ? (i==13?0x4bffffccu:i?floating[1+(i-1)%4]:floating[0]) : program[i];
+        if (bench.long_raster) op=i==15?0x4bffffc4u:raster_loop[i%3];
         uint32 be=__builtin_bswap32(op);
 		memcpy(RAMBaseHost+65536+i*4,&be,4);
 	}
