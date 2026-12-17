@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads;
-unsigned long fp_transfers, prologue_ops, render_ops;
+unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -823,16 +823,25 @@ void powerpc_cpu::execute(uint32 entry)
 							block_loads+=tx.loads;
 							fp_transfers+=tx.fp_count;
 							if (tx.prologue) prologue_ops+=prefix;
+							if (tx.epilogue) epilogue_ops+=prefix;
 							if (tx.packing) render_ops+=prefix;
 							if (checking) {
 								for (unsigned i=0;i<prefix;i++)
 									bi->di[i].execute(this,bi->di[i].opcode);
-								if (pc()!=bi->pc+4*prefix || memcmp(shadow,regs().gpr,sizeof shadow) ||
+								if ((tx.epilogue && (lr()!=shadow[0] ||
+										(tx.add_carry && xer().get_ca()!=int(shadow[1]<tx.frame)))) ||
+									pc()!=bi->pc+4*prefix || memcmp(shadow,regs().gpr,sizeof shadow) ||
 									memcmp(floats,regs().fpr,sizeof floats) || !tx.matches(args)) {
 									++block_errors;
 									mode=a64leaf::Off;
 								}
-							} else pc()+=4*prefix;
+							} else {
+								if (tx.epilogue) {
+									lr()=gpr(0);
+									if (tx.add_carry) xer().set_ca(gpr(1)<tx.frame);
+								}
+								pc()+=4*prefix;
+							}
 						}
 					}
 				} else if (mode!=a64leaf::Off && mode!=a64leaf::Transfers && bi->size>2 && bi->di[0].opcode>>26==63 &&

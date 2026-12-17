@@ -766,7 +766,7 @@ struct TransferBlock {
     Access access[limit]={};
     Page page;
     unsigned n=0,hits=0,misses=0,fp_count=0,loads=0;
-    bool prologue=false, multiple=false, packing=false;
+    bool prologue=false, epilogue=false, multiple=false, packing=false;
     static bool combine(Word op) {
         return PBlock::rotate(op) || (op>>26==31 && (op&2047)==888);
     }
@@ -779,8 +779,38 @@ struct TransferBlock {
         }
         return k==50 || k==51 || k==54 || k==55;
     }
+    Word frame=0;
+    bool add_carry=false;
+    static bool frame_entry(Word op,Word next) {
+        return (op==0x60000000 && next>>16==0x8001) ||
+            (op>>16==0x8001 && (next>>16==0x3021 || next>>16==0x3821));
+    }
     static bool entry(Word op,Word next) {
-        return op==0x7c0802a6 || fp(op) || ((op>>26==32 || op>>26==33) && fp(next));
+        return frame_entry(op,next) || op==0x7c0802a6 || fp(op) ||
+            ((op>>26==32 || op>>26==33) && fp(next));
+    }
+    template<class D> bool restore_frame(const D *di,unsigned size) {
+        // [nop] lwz r0,disp(r1); addi[c] r1,r1,frame; mtlr r0;
+        // lmw rN,disp(r1). Leave the return branch to the interpreter.
+        unsigned j=di[0].opcode==0x60000000;
+        if (size<j+5) return false;
+        Word link=di[j].opcode, add=di[j+1].opcode, load=di[j+3].opcode;
+        unsigned d=(load>>21)&31;
+        if (link>>16!=0x8001 || (add>>16!=0x3021 && add>>16!=0x3821) ||
+            di[j+2].opcode!=0x7c0803a6 || load>>26!=46 || ((load>>16)&31)!=1 ||
+            d<2 || d>28 || int16_t(add)<=0 || (add&3)) return false;
+        frame=add&65535;
+        add_carry=add>>16==0x3021;
+        n=j+4;
+        for (unsigned i=0;i<n;i++) {
+            ops[i]=di[i].opcode;
+            access[i]={};
+        }
+        access[j]={1,0,4,Word(int16_t(link)),false,false};
+        access[j+3]={1,0,4*(32-d),frame+Word(int16_t(load)),false,false};
+        loads=2;
+        multiple=true;
+        return compile();
     }
     bool decode(Word op,Word &dirty) {
         unsigned k=op>>26,d=(op>>21)&31,a=(op>>16)&31,b=(op>>11)&31;
@@ -850,15 +880,26 @@ struct TransferBlock {
                 continue;
             }
             if (!r.bytes) {
+                if (epilogue) continue; // SP and LR commit after both loads
                 w.save(i?4:3,d); // incoming CR and LR precede all memory ops
                 continue;
             }
             *w.p++=0xf9400043|(i<<11); // ldr x3,[x2,#16*i]
-            if (op>>26==47) {
-                for (unsigned reg=d;reg<32;reg++) {
-                    *w.p++=0xb9400004|(reg<<10);
+            if (op>>26==47 || op>>26==46) {
+                // One lane per guest word. The preflight covers the
+                // entire span. Never read or write past the last GPR.
+                unsigned reg=d;
+                for (;reg+4<=32;reg+=4) {
+                    Word file=reg<<14, ram=((reg-d)<<14)|(3<<5);
+                    *w.p++=0x3cc00000|(r.store?file:ram); // ldur q0
+                    *w.p++=0x6e200800;                     // rev32 v0.16b
+                    *w.p++=0x3c800000|(r.store?ram:file); // stur q0
+                }
+                for (;reg<32;reg++) {
+                    Word file=reg<<10, ram=((reg-d)<<10)|(3<<5);
+                    *w.p++=0xb9400004|(r.store?file:ram);
                     *w.p++=0x5ac00884;
-                    *w.p++=0xb9000064|((reg-d)<<10);
+                    *w.p++=0xb9000004|(r.store?ram:file);
                 }
                 continue;
             }
@@ -891,6 +932,8 @@ struct TransferBlock {
         if (++hits<32) return false;
         hits=fp_count=loads=0;
         prologue=di[0].opcode==0x7c0802a6;
+        epilogue=frame_entry(di[0].opcode,di[1].opcode);
+        if (epilogue) return restore_frame(di,size);
         multiple=packing=false;
         Word dirty=0;
         while (n<limit && n+1<size && decode(di[n].opcode,dirty)) {
@@ -909,7 +952,7 @@ struct TransferBlock {
             if (!r.bytes) { args.refs[i]={}; continue; }
             Word addr=(r.ra?regs[r.ra]:0)+(r.indexed?regs[r.rb]:r.disp);
             Word off=addr-base;
-            unsigned align=ops[i]>>26==47?4:r.bytes;
+            unsigned align=(ops[i]>>26==47 || ops[i]>>26==46)?4:r.bytes;
             if (off<4096 || off>=size || (off&(align-1)) ||
                 (off&4095)>4096-r.bytes) return false;
             if (r.store && (decoded[addr>>17]&(Word(1)<<((addr>>12)&31)))) return false;
@@ -931,6 +974,7 @@ struct TransferBlock {
     }
     void execute(Word *file,void *fpr,Args &args,Word link=0,Word cr=0) const {
         reinterpret_cast<void(*)(Word*,void*,Ref*,Word,Word)>(page.code)(file,fpr,args.refs,link,cr);
+        if (epilogue) file[1]+=frame;
     }
     bool matches(const Args &args) const {
         for (unsigned i=0;i<n;i++)

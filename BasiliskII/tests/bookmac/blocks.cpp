@@ -482,6 +482,53 @@ int main() {
             assert(!memcmp(g,expected,sizeof expected));
         }
     }
+    for (unsigned first=2;first<=28;first++) {
+        Insn save[]={{0x7c0802a6},{0xbc01ff80|(first<<21)},{0x4e800020}};
+        Insn load[]={{0x80010008},{first%2?0x38210070u:0x30210070u},
+                     {0x7c0803a6},{0xb801ff10|(first<<21)},{0x4e800020}};
+        TransferBlock out,in;
+        assert(TransferBlock::entry(load[0].opcode,load[1].opcode));
+        for(int i=0;i<32;i++) {out.ready(save,3);in.ready(load,5);}
+        assert(in.epilogue && in.n==4 && in.add_carry==!(first%2) && out.n==2 && in.loads==2);
+        for(int i=0;i<500;i++) {
+            for (auto &r:g) r=rand();
+            g[1]=7004;
+            unsigned start=g[1]-128,end=start+4*(32-first);
+            mem[start-1]=71;mem[end]=52;
+            assert(out.prepare(args,g,mem,0,sizeof mem,pages,false));
+            out.execute(g,floats,args);
+            assert(mem[start-1]==71 && mem[end]==52);
+            Word expected[32];memcpy(expected,g,sizeof expected);
+            for (unsigned r=first;r<32;r++) {
+                Word word;memcpy(&word,mem+start+(r-first)*4,4);
+                assert(__builtin_bswap32(word)==g[r]);
+                g[r]=rand();
+            }
+            expected[1]+=112;
+            expected[0]=rand();
+            Word link=__builtin_bswap32(expected[0]);
+            memcpy(mem+g[1]+8,&link,4);
+            assert(in.prepare(args,g,mem,0,sizeof mem,pages,i%2));
+            in.execute(g,floats,args);
+            assert(!memcmp(g,expected,sizeof expected));
+        }
+        g[1]=4220;
+        assert(!in.prepare(args,g,mem,0,sizeof mem,pages,false));
+    }
+    {
+        Insn code[]={{0x60000000},{0x80010078},{0x30210070},{0x7c0803a6},
+                     {0xba41ffc8},{0x4e800020}};
+        TransferBlock in;
+        for (int i=0;i<32;i++) in.ready(code,6);
+        assert(in.n==5 && in.add_carry && in.frame==112);
+        g[1]=7000;
+        assert(in.prepare(args,g,mem,0,sizeof mem,pages,false));
+        in.execute(g,floats,args);
+        assert(g[1]==7112);
+        code[3].opcode++;
+        TransferBlock reject;
+        for (int i=0;i<32;i++) assert(!reject.ready(code,6));
+    }
     puts("68K and PPC block tests passed");
 }
 #endif
