@@ -866,7 +866,9 @@ void powerpc_cpu::execute(uint32 entry)
 					static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
 					static thread_local a64leaf::FBlock floating[64];
 					auto &fp=floating[(pc()>>2)&63];
-					if (fp.ready(bi->di,bi->size) && (mode!=a64leaf::Adaptive || fp.cost.allowed())) {
+					if ((mode!=a64leaf::Adaptive ||
+                         (a64leaf::Cost::fp_candidate(bi->size) && fp.cost.allowed())) &&
+                        fp.ready(bi->di,bi->size)) {
 						bool sample=mode==a64leaf::Adaptive && fp.cost.trial();
 						bool checking=sample || mode==a64leaf::Verify;
 						uint64_t copy[32];

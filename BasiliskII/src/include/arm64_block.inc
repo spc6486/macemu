@@ -70,6 +70,17 @@ struct Writer {
 // a finite interval and retrain after replacement or a changed workload.
 struct Cost {
     unsigned calls=0, pairs=0, slow=0, skip=0;
+    Word last=0;
+    bool seen=false;
+    // Rewound MOVE (An)+ has no opportunity to amortize dispatch.
+    // Resume immediately when the stream starts moving.
+    bool advancing(Word address) {
+        bool moved=!seen || address!=last;
+        seen=true;
+        last=address;
+        return moved;
+    }
+    static bool fp_candidate(unsigned size) { return size>6; }
     bool allowed() {
         if (!skip) return true;
         --skip; return false;
@@ -82,7 +93,8 @@ struct Cost {
     }
     bool record(uint64_t native,uint64_t reference) {
         if (!native || !reference) return false;
-        slow+=native>reference+reference/8;
+        // Require headroom for dispatch and preflight outside the sample.
+        slow+=native>=reference-reference/8;
         if (++pairs<16) return false;
         if (slow>=12) skip=65536;
         slow=pairs=0;

@@ -319,6 +319,11 @@ int main() {
         }
     }
     {
+        Cost probe;
+        assert(probe.advancing(0) && !probe.advancing(0) && probe.advancing(1));
+        assert(!Cost::fp_candidate(6) && Cost::fp_candidate(7));
+        for(unsigned i=0;i<16;i++) probe.record(99,100);
+        assert(!probe.allowed());
         Cost cost;
         for (unsigned i=1;i<=1024;i++) assert(cost.trial()==(i==1024));
         for (unsigned i=1;i<=16;i++) assert(cost.record(30,10)==(i==16));

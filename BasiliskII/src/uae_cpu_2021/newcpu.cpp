@@ -1643,7 +1643,11 @@ void m68k_do_execute (void)
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
-			if (b.ready(fetch) && (mode!=a64leaf::Adaptive || b.cost.allowed()) && (b.base<0 ||
+			if ((mode!=a64leaf::Adaptive || (b.cost.allowed() &&
+                // Do not start a two-instruction tail inside a rejected loop.
+                !((cft_map(opcode)&0xfff8)==0x4a80 && (fetch(1)&0xfff8)==0x51c8) &&
+                (!b.post(cft_map(opcode)) || b.cost.advancing(regs.regs[8+(cft_map(opcode)&7)])))) &&
+                b.ready(fetch) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
 				bool sample=mode==a64leaf::Adaptive && b.cost.trial();
