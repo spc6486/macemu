@@ -21,6 +21,8 @@ read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
        -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..
        "${sdl_flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread)
+"${CXX:-g++}" "${flags[@]}" "$here/timer_regression.cpp" -o "$tmp/timer"
+timeout -k 2s 20s "$tmp/timer"
 "${CXX:-g++}" "${flags[@]}" "$here/audio_regression.cpp" -o "$tmp/audio" -lSDL2
 "${CXX:-g++}" "${flags[@]}" "$here/serial_regression.cpp" obj/sshpty.o \
     -Wl,--wrap=read,--wrap=write -o "$tmp/serial" -lutil
