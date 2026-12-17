@@ -104,6 +104,7 @@
 #include "xlowmem.h"
 #include "xpram.h"
 #include "timer.h"
+#include "tick_wait.h"
 #include "adb.h"
 #include "video.h"
 #include "sys.h"
@@ -1517,6 +1518,9 @@ static void *tick_func(void *arg)
 
 		// Wait
 		next += 16625;
+#ifdef MACEMU_HAVE_TICK_WAIT
+		tick_wait_set_deadline(next);
+#endif
 		int64 delay = next - GetTicks_usec();
 		if (delay > 0)
 			Delay_usec(delay);

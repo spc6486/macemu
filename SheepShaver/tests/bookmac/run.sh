@@ -13,6 +13,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 "$tmp/framebuffer"
 "${CXX:-g++}" -std=c++11 -O2 "$here/native_return.cpp" -o "$tmp/native-return"
 "$tmp/native-return"
+"${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/tick_wait.cpp" -o "$tmp/tick-wait"
+"$tmp/tick-wait"
+"${CXX:-g++}" -std=c++11 -O2 -I../kpx_cpu/include -I../kpx_cpu/src "$here/cache_range.cpp" -o "$tmp/cache"
+"$tmp/cache"
 read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
        -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..

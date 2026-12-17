@@ -24,6 +24,22 @@
 #include "vm_alloc.h"
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
+#ifdef SHEEPSHAVER
+#include "tick_wait.h"
+#ifdef MACEMU_HAVE_TICK_WAIT
+#include "main.h"
+unsigned long via_retries;
+static bool retry_via_enabled()
+{
+	const char *s = getenv("MACEMU_RETRY_VIA");
+#ifdef BOOKMAC_TIMING_RELEASE
+	if (!s) return true;
+#endif
+	return s && s[0] == '1' && !s[1];
+}
+#endif
+#include "xlowmem.h"
+#endif
 #ifndef SHEEPSHAVER
 #include "basic-kernel.hpp"
 #endif
@@ -516,6 +532,15 @@ bool powerpc_cpu::check_spcflags()
 	if (spcflags().test(SPCFLAG_CPU_HANDLE_INTERRUPT)) {
 		spcflags().clear(SPCFLAG_CPU_HANDLE_INTERRUPT);
 		static bool processing_interrupt = false;
+#ifdef MACEMU_HAVE_TICK_WAIT
+		// Nested execution can consume HANDLE while the outer callback
+		// still owns the register snapshot. Do not re-enter that callback.
+		static const bool retry = retry_via_enabled();
+		static thread_local bool deferred_via = false;
+		if (retry && processing_interrupt &&
+			(__atomic_load_n(&InterruptFlags, __ATOMIC_ACQUIRE) & INTFLAG_VIA))
+			deferred_via = true;
+#endif
 		if (!processing_interrupt) {
 			processing_interrupt = true;
 			powerpc_registers r;
@@ -523,6 +548,17 @@ bool powerpc_cpu::check_spcflags()
 			HandleInterrupt(&r);
 			powerpc_registers::interrupt_copy(regs(), r);
 			processing_interrupt = false;
+#ifdef MACEMU_HAVE_TICK_WAIT
+			// Coalesce nested requests. If the outer handler serviced the
+			// tick already, there is nothing to deliver at the next boundary.
+			if (deferred_via) {
+				deferred_via = false;
+				if (__atomic_load_n(&InterruptFlags, __ATOMIC_ACQUIRE) & INTFLAG_VIA) {
+					++via_retries;
+					spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);
+				}
+			}
+#endif
 		}
 	}
 	if (spcflags().test(SPCFLAG_CPU_TRIGGER_INTERRUPT)) {
@@ -574,6 +610,11 @@ void * PF_CONVENTION powerpc_cpu::compile_chain_block(block_info *sbi)
 
 void powerpc_cpu::execute(uint32 entry)
 {
+#if defined(MACEMU_HAVE_TICK_WAIT) && PPC_DECODE_CACHE
+	static const bool allow_poll = tick_wait_enabled();
+	TickPoll poll;
+	uint32 tick_return = 0;
+#endif
 	bool invalidated_cache = false;
 	pc() = entry;
 #if PPC_EXECUTE_DUMP_STATE
@@ -672,8 +713,8 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 			} while ((ii->cflow & CFLOW_END_BLOCK) == 0);
 			bi->end_pc = dpc;
-			bi->min_pc = dpc;
-			bi->max_pc = entry;
+			bi->min_pc = bi->pc;
+			bi->max_pc = dpc;
 			bi->size = di - bi->di;
 			my_block_cache.add_to_cl_list(bi);
 			my_block_cache.add_to_active_list(bi);
@@ -685,7 +726,7 @@ void powerpc_cpu::execute(uint32 entry)
 			// Execute all cached blocks
 		  pdi_execute:
 			for (;;) {
-				const int r = bi->size % 4;
+				const int r = (bi->size) % 4;
 				di = bi->di + r;
 				int n = (bi->size + 3) / 4;
 				switch (r) {
@@ -698,6 +739,32 @@ void powerpc_cpu::execute(uint32 entry)
 					} while (--n > 0);
 				}
 
+#ifdef MACEMU_HAVE_TICK_WAIT
+				// Track the executed TickCount prologue (mflr r0, lwz r3,
+				// 0x16a(0)). Only consider its own return site, and only a
+				// taken loop that restores the TOC, loads a deadline, compares
+				// unsigned and branches back to the call. Never skip code.
+				if (allow_poll) {
+					const auto *ops = bi->di;
+					if (bi->size >= 2 && ops[0].opcode == 0x7c0802a6 &&
+						ops[1].opcode == 0x8060016a)
+						tick_return = lr();
+					else if (tick_return && bi->pc == tick_return) {
+						tick_return = 0;
+						if (bi->size == 4 && pc() + 4 == bi->pc &&
+							ops[0].opcode == 0x80410014 && ops[1].opcode == 0x801c0000 &&
+							ops[2].opcode == 0x7c030040 && ops[3].opcode == 0x4180fff0) {
+							if (poll.observe(pc(), gpr(3), gpr(0), spcflags().empty() &&
+								vm_read_memory_4(XLM_IRQ_NEST) == 0 &&
+								gpr(3) == vm_read_memory_4(0x16a), 256)) {
+								// Require a fresh run of polls between PPC waits.
+								poll.repeats = 0;
+								tick_wait_once();
+							}
+						} else poll.repeats = 0;
+					}
+				}
+#endif
 				if (!spcflags().empty()) {
 					if (!check_spcflags())
 						goto return_site;

@@ -21,6 +21,10 @@
 #include "sysdeps.h"
 #include "macos_util.h"
 #include "timer.h"
+#include "tick_wait.h"
+#if defined(MACEMU_HAVE_TICK_WAIT) && defined(SHEEPSHAVER)
+#include <atomic>
+#endif
 
 #include <errno.h>
 
@@ -363,6 +367,43 @@ static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
 static sem_t idle_sem;
 static int idle_sem_ok = -1;
 #endif
+#endif
+
+#ifdef MACEMU_HAVE_TICK_WAIT
+// idle_resume also signals this condition for audio and other interrupts.
+// A signal racing with entry can be missed, so always arm a short monotonic
+// timeout. Never enter the unbounded Finder idle path from a guest poll.
+#ifdef SHEEPSHAVER
+static std::atomic<uint64_t> next_tick_us{0};
+void tick_wait_set_deadline(uint64_t next)
+{
+	next_tick_us.store(next, std::memory_order_relaxed);
+}
+#endif
+
+unsigned long tick_wait_count;
+void tick_wait_once()
+{
+#ifdef IDLE_USES_COND_WAIT
+#ifdef SHEEPSHAVER
+	if (!tick_wait_window(GetTicks_usec(), next_tick_us.load(std::memory_order_relaxed)))
+		return;
+#endif
+	struct timespec limit;
+	if (clock_gettime(CLOCK_MONOTONIC, &limit) != 0)
+		return;
+	limit.tv_nsec += 500000;
+	if (limit.tv_nsec >= 1000000000) {
+		limit.tv_nsec -= 1000000000;
+		++limit.tv_sec;
+	}
+	if (pthread_mutex_trylock(&idle_lock) != 0)
+		return;
+	++tick_wait_count;
+	pthread_cond_clockwait(&idle_cond, &idle_lock, CLOCK_MONOTONIC, &limit);
+	pthread_mutex_unlock(&idle_lock);
+#endif
+}
 #endif
 
 void idle_wait(void)

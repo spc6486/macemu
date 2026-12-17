@@ -7,6 +7,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/framebuffer.cpp" -o "$tmp/framebuffer"
 "$tmp/framebuffer"
+"${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/tick_wait.cpp" -o "$tmp/tick-wait"
+"$tmp/tick-wait"
 read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -DDIRECT_ADDRESSING -DUPDATE_UAE -DFPU_MPFR
        -I../uae_cpu_2021 -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..

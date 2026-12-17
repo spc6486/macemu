@@ -35,6 +35,7 @@
 #include <cassert>
 
 #include "cpu_emulation.h"
+#include "tick_wait.h"
 #include "main.h"
 #include "emul_op.h"
 #include "m68k.h"
@@ -1256,6 +1257,36 @@ static void rts68000()
 }
 #endif
 
+#if defined(MACEMU_HAVE_TICK_WAIT) && defined(DIRECT_ADDRESSING)
+static void check_tick_poll()
+{
+	static const bool enabled = tick_wait_enabled();
+	if (!enabled) return;
+	static thread_local TickPoll poll;
+	const uint32 pc = m68k_getpc();
+	// SUBQ #4,SP / _TickCount / MOVE.L (SP)+,D0 / CMP.L d(A5),D0 /
+	// BCS to SUBQ. The fall-through samples TickCount again and adds 2.
+	const uint32 start = pc - 2;
+	if (RAMSize < 20 || start - RAMBaseMac > RAMSize - 20 ||
+		ReadMacInt16(start) != 0x594f || ReadMacInt16(pc+2) != 0x201f ||
+		ReadMacInt16(pc+4) != 0xb0ad || ReadMacInt16(pc+8) != 0x65f4 ||
+		ReadMacInt16(pc+10) != 0x594f || ReadMacInt16(pc+12) != 0xa975 ||
+		ReadMacInt16(pc+14) != 0x201f || ReadMacInt16(pc+16) != 0x5480) {
+		poll.repeats = 0;
+		return;
+	}
+	const uint32 addr = m68k_areg(regs,5) + (int16)ReadMacInt16(pc+6);
+	if (addr - RAMBaseMac > RAMSize - 4 || (addr & 1)) {
+		poll.repeats = 0;
+		return;
+	}
+	const uint32 now = ReadMacInt32(0x16a);
+	if (poll.observe(pc, now, ReadMacInt32(addr),
+		m68k_dreg(regs,0) == now && !regs.spcflags && !regs.intmask))
+		tick_wait_once();
+}
+#endif
+
 void REGPARAM2 op_illg (uae_u32 opcode)
 {
 	if ((opcode & 0xF000) == 0xA000) {
@@ -1272,6 +1303,9 @@ void REGPARAM2 op_illg (uae_u32 opcode)
 			}
 			m68k_setpc(pc + 6);
 		}
+#endif
+#if defined(MACEMU_HAVE_TICK_WAIT) && defined(DIRECT_ADDRESSING)
+		if (opcode == 0xa975) check_tick_poll();
 #endif
 		Exception(0xA,0);
 		return;

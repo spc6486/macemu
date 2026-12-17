@@ -123,24 +123,9 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 		return;
 
 	entry *p, *q;
-	if (cacheline(start) < cacheline(end - 1)) {
-		// Optimize for short ranges flush
-		const int end_cl = cacheline(end - 1);
-		for (int cl = cacheline(start); cl <= end_cl; cl++) {
-			p = cache_tags[cl];
-			while (p) {
-				q = p;
-				p = p->next_same_cl;
-				if (q->intersect(start, end)) {
-					q->invalidate();
-					remove_from_cl_list(q);
-					remove_from_list(q);
-					delete_blockinfo(q);
-				}
-			}
-		}
-	}
-	else {
+	// A modified byte may belong to a block whose start hashes to a
+	// different bucket. Use the full list until a reverse index exists.
+	{
 		p = active;
 		while (p) {
 			q = p;
