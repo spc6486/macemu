@@ -245,8 +245,21 @@ struct MPixel {
 // pages are checked again before running the selected native body.
 struct PPixel {
     Page page;
-    enum Kind { None, Texture6, Texture7, Advance, Pair };
+    enum Kind { None, Texture6, Texture7, Advance, Pair, Column, Affine, Kinds };
     template<class D> static unsigned classify(const D *di,unsigned n) {
+        if (n==7 && di[0].opcode==0x88880000) {
+            // LBZ / ADDIC / CMPWI / LBZX / ADDIC / STBU / B
+            const Word rest[]={0x30e7ffff,0x2c07ffff,0x7ca4f8ae,0x31080001,0x9ca90140,0x4bffffe4};
+            for (unsigned i=1;i<n;i++) if (di[i].opcode!=rest[i-1]) return None;
+            return Column;
+        }
+        if (n==10 && di[0].opcode==0x7c888670) {
+            // Signed fixed-point coordinates, texture and palette reads.
+            const Word rest[]={0x7c608670,0x7c0051d6,0x7c003214,0x7c0800ae,0x7c0900ae,
+                               0x7c07f9ee,0x7c635a14,0x7c846214,0x4200ffdc};
+            for (unsigned i=1;i<n;i++) if (di[i].opcode!=rest[i-1]) return None;
+            return Affine;
+        }
         if (n==11 && di[10].opcode==0x4200ffd8) {
             // Two SRW / LBZX / LBZX / ADD / STBUX groups, then BDNZ.
             const Word group[]={0x7cc05430,0x7c0700ae,0x7c0400ae,0x7cc61a14,0x7c0849ee};
@@ -268,11 +281,28 @@ struct PPixel {
         }
         return None;
     }
-    bool compile(bool advance,bool pair=false) {
+    bool compile(unsigned kind) {
         Word *p=page.begin(24);
         if (!p) return false;
         *p++=landing;
-        if (pair) {
+        if (kind==Column) {
+            // --r7, ++r8 with carry, r9 += 320. Load both colour bytes.
+            *p++=0xb9401c03; *p++=0x51000463; *p++=0xb9001c03;
+            *p++=0xb9402004; *p++=0x31000484; *p++=0xb9002004;
+            *p++=0xb9402405; *p++=0x110500a5; *p++=0xb9002405;
+            *p++=0x29401023; *p++=0x29021003; *p++=0x1a9f37e0;
+        } else if (kind==Affine) {
+            // r3 += r11, r4 += r12, r7 += r31. r8 and r0 remain live.
+            *p++=0xb9400c03; *p++=0xb9401004;
+            *p++=0xb9402c05; *p++=0xb9403006;
+            *p++=0x0b050063; *p++=0x0b060084;
+            *p++=0xb9000c03; *p++=0xb9001004;
+            *p++=0xb9401c03; *p++=0xb9407c04;
+            *p++=0x0b040063; *p++=0xb9001c03;
+            *p++=0xb9400023; *p++=0xb9400424;
+            *p++=0xb9002003; *p++=0xb9000004;
+            *p++=0x2a1f03e0;
+        } else if (kind==Pair) {
             // Both texture reads have passed their guards. Advance the
             // fixed-point coordinate and destination by two steps.
             *p++=0xb9401803; *p++=0xb9400c04;
@@ -281,7 +311,7 @@ struct PPixel {
             *p++=0xb9001803; *p++=0xb9002005;
             *p++=0xb9400424; *p++=0xb9000004; // last pixel in r0
             *p++=0x2a1f03e0;
-        } else if (advance) {
+        } else if (kind==Advance) {
             *p++=0xb9401803; *p++=0x11001063; *p++=0xb9001803; // r6 += 4
             *p++=0xb9400024; *p++=0x71000484; // subs w4,count,#1
             *p++=0xb9000004; *p++=0x1a9f37e0; // r0 and CA
@@ -334,7 +364,21 @@ struct PPixel {
         bool advance=kind==Advance;
         Word input[2]={};
         s.pair=kind==Pair;
-        if (s.pair) {
+        if (kind==Column || kind==Affine) {
+            Word src=f[8];
+            if (kind==Affine) {
+                input[0]=Word(int32_t(f[4])>>16);
+                src=input[0]+Word(int32_t(f[3])>>16)*f[10]+f[6];
+            }
+            if (src<base || src-base<4096 || src-base>=size) return false;
+            Word index=host[src-base];
+            Word palette=index+(kind==Column?f[31]:f[9]);
+            if (palette<base || palette-base<4096 || palette-base>=size) return false;
+            if (kind==Column) input[0]=index;
+            input[1]=s.values[0]=host[palette-base];
+            s.addr[0]=kind==Column?f[9]+320:f[7]+f[31];
+            if (!writable(s.addr[0])) return false;
+        } else if (s.pair) {
             if (!f[9]) return false;
             unsigned sh=f[10]&63;
             for (unsigned i=0;i<2;i++) {
@@ -369,9 +413,19 @@ struct PPixel {
             if (!writable(s.addr[0])) return false;
             input[1]=s.values[0]=host[palette-base];
         }
-        if (page.failed || (!page.code && !compile(advance,s.pair))) return false;
+        if (page.failed || (!page.code && !compile(kind))) return false;
         Word ca=reinterpret_cast<Word(*)(Word*,const Word*)>(page.code)(f,input);
-        if (!s.pair) s.carry=ca;
+        if (kind==Affine) {
+            // Only the second SRAWI sets the final XER carry. Recover
+            // the original coordinate modulo 2^32 after the ADD.
+            Word x=f[3]-f[11];
+            s.carry=(x>>31) && (x&65535);
+        } else if (!s.pair) s.carry=ca;
+        if (kind==Column) {
+            Word field=(int32_t(f[7])<-1?8u:f[7]==~Word(0)?2u:4u)|Word(so);
+            s.cr=(s.cr&0x0fffffffu)|(field<<28);
+            return true;
+        }
         if (advance) {
             s.values[2]=f[0];
             Word field=(int32_t(f[0])<0?8u:f[0]?4u:2u)|Word(so);

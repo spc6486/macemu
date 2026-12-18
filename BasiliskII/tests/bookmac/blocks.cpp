@@ -141,6 +141,19 @@ int main() {
             s.commit(mem,0,false);
             assert(s.matches(mem,0,false));
         }
+        PPixel col,affine;
+        regs[8]=8192; regs[9]=17680; regs[31]=4096; regs[7]=0;
+        s.cr=0xabcdef; s.ctr=1;
+        assert(col.run(PPixel::Column,regs,mem,0,sizeof mem,pages,s,true));
+        assert(regs[4]==mem[8192] && regs[5]==mem[4096+mem[8192]]);
+        assert(regs[7]==~0u && regs[8]==8193 && regs[9]==18000);
+        assert(s.cr==0x30abcdef && !s.carry && s.ctr==1);
+        regs[7]=18000; regs[9]=4096; regs[31]=1;
+        regs[3]=0xffff1234; regs[4]=0xfffe0000; regs[6]=8200;
+        regs[10]=6; regs[11]=65536; regs[12]=2;
+        assert(affine.run(PPixel::Affine,regs,mem,0,sizeof mem,pages,s,false));
+        assert(s.carry && s.ctr==0 && regs[8]==0xfffffffe && regs[7]==18001);
+        assert(regs[3]==0x1234 && regs[4]==0xfffe0002 && regs[0]==mem[4096+mem[8192]]);
         PPixel pair;
         regs[6]=1; regs[3]=2; regs[7]=8192; regs[4]=4096;
         regs[8]=19000; regs[9]=4; regs[10]=0;

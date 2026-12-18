@@ -861,18 +861,18 @@ void powerpc_cpu::execute(uint32 entry)
 				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control &&
 					(a64leaf::pixels_only() || mode==a64leaf::Native || mode==a64leaf::Verify) &&
 					!is_logging() && spcflags().empty()) {
-					static thread_local a64leaf::PPixel kernels[3];
+					static thread_local a64leaf::PPixel kernels[a64leaf::PPixel::Kinds];
 					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
 					uint32 shadow[32], *file=regs().gpr;
 					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
 					a64leaf::PPixel::State state{};
 					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
-					bool pair=kind==a64leaf::PPixel::Pair;
-					if (kernels[pair?2:advance].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+					bool column=kind==a64leaf::PPixel::Column;
+					if (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
 						prefix=bi->size;
 						bool again=advance?file[0]!=0:state.ctr!=0;
-						uint32 out=pc()+(again?0:4*prefix);
+						uint32 out=column?pc()-4:pc()+(again?0:4*prefix);
 						if (verify) {
 							for (unsigned i=0;i<prefix;i++)
 								bi->di[i].execute(this,bi->di[i].opcode);
@@ -890,7 +890,7 @@ void powerpc_cpu::execute(uint32 entry)
 							xer().set_ca(state.carry);
 							pc()=out;
 						}
-						more_loops+=pair;
+						more_loops+=column || kind==a64leaf::PPixel::Affine;
 						++pixel_loops;
 						render_ops+=prefix;
 						block_ops+=prefix;
