@@ -1677,8 +1677,13 @@ void m68k_do_execute (void)
 				}
 				uint32 x=GET_XFLG(), vc;
 				uint64_t t0=sample?a64leaf::Cost::now():0;
-				a64leaf::MBlock::Carry carry;
-				uint32 target=pc+b.run(file,data,nz,&x,&vc,&carry);
+				// Retain the slower cross-call ABI only in experimental builds.
+#ifdef MACEMU_68K_CARRY
+				a64leaf::MBlock::Carry state, *carry=&state;
+#else
+				a64leaf::MBlock::Carry *const carry=nullptr;
+#endif
+				uint32 target=pc+b.run(file,data,nz,&x,&vc,carry);
 				block_ops+=b.count();
 				branch_fast+=b.n==2 && (b.words[0]&0xfff8)==0x4a80 && (b.words[1]&0xfe00)!=0x6600;
 				dbra_ops+=b.dbra;
@@ -1717,7 +1722,7 @@ void m68k_do_execute (void)
 							data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,file);
 							if (!data) break;
 						}
-						target=pc+b.run(file,data,nz,&x,&vc,&carry);
+						target=pc+b.run(file,data,nz,&x,&vc,carry);
 						emulated_ticks+=b.count();
 						chained_ops+=b.count();
 						block_ops+=b.count();
@@ -1757,8 +1762,8 @@ void m68k_do_execute (void)
 						regs.fault_pc=target;
 						if (checking) memcpy(shadow,regs.regs,sizeof(shadow));
 						x=GET_XFLG();
-						forwarded+=next.alternate && carry.guest==next.owner;
-						uint32 exit_pc=target+next.run(file,operand,nz,&x,&vc,&carry);
+						if (carry && next.alternate && carry->guest==next.owner) ++forwarded;
+						uint32 exit_pc=target+next.run(file,operand,nz,&x,&vc,carry);
 						if (checking) {
 							for (unsigned i=0;i<next.n;i++) {
 								unsigned raw=cft_map(next.words[i]);

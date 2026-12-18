@@ -310,6 +310,7 @@ struct MBlock {
         // CMP uses subtraction flags. ARM C means no borrow.
         static constexpr unsigned cond[]={0,0,8,9,2,3,1,0,7,6,5,4,10,11,12,13};
         w.finish(2*n,Word(int8_t(b)),cond[(b>>8)&15],comparison);
+#ifdef MACEMU_68K_CARRY
         if (w.used && multi_enabled()) {
             owner=w.owners[0];
             w.p[-1]=0xaa038000; // orr x0,x0,x3,lsl #32
@@ -323,6 +324,7 @@ struct MBlock {
                 ++w.p;
             }
         }
+#endif
         return page.seal(w.p);
     }
     // Recheck the exact guest bytes, including branch displacement. Never

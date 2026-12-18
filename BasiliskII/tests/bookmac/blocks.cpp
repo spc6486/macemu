@@ -1,3 +1,6 @@
+#ifndef MACEMU_68K_CARRY
+#define MACEMU_68K_CARRY 1
+#endif
 #include "../../src/include/arm64_leaf.h"
 #ifdef MACEMU_ARM64_LEAF
 #include <cassert>
