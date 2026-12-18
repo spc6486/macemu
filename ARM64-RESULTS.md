@@ -602,3 +602,77 @@ interpreter sample ended with a soft-temperature flag. These repeats
 do not identify the cause of the earlier stalls. Keep multi-block
 execution disabled in production. The fixed-work win depends on tightly
 repeated edges that the game traces seldom exercise.
+
+## BookMac multi-block trials on 18 December 2026
+
+The control was the previous two-block JIT (68d4ca93). Each stage adds
+to the preceding row. The test ceiling was 1 GHz with the ondemand
+governor. Use these figures for comparisons at that ceiling only.
+The fixed workloads measure median CPU milliseconds for two million
+loops after warmup. Lower is faster. Each enabled run also checked
+the final value and link count. A dash indicates no confirmed result.
+
+| Stage | 68K two | 68K three | PPC two | PPC three |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 403.1 | — | 74.5 | — |
+| 1b72d59e longer traces | 431.2 | 577.1 | 75.1 | 558.7 |
+| d8f3a5b6 branches | 430.9 | 571.5 | 74.8 | 566.9 |
+| cd5b8793 register retention | 455.9 | 647.7 | 67.8 | 561.2 |
+| b9b35bdb lookup | 441.0 | 592.7 | 68.4 | 558.0 |
+| 2eb41356 three-block cycles and 68K fall-through | 439.5 | 601.6 | 71.2 | 97.5 |
+| fd8fff37 optional 68K handoff | 419.1 | 566.4 | 70.9 | 97.3 |
+| Interpreter in final build | 490.9 | 685.8 | 277.3 | 381.9 |
+
+The PPC three-block case originally paid a separate dispatch cost at
+each transition. Emitting a closed three-block cycle removed most of
+that cost. The 68K register handoff saved loads but added a dependency
+and selection work across each native call. Removing the entry jump
+alone did not recover the loss. The final build disables this by default.
+The 68K two-block median remains 4% above the original control. The
+interpreter control also varied between runs.
+
+### Guest workloads
+
+Display presentations per second across 32-second demo samples,
+followed by average system watts in parentheses. These are short samples
+of moving scenes, not guest frame rates. Finder and Home Control each
+had separate 20-second windows on the disposable desktop disk. The last
+two columns show Home Control presentations per second. Finder stayed at
+0 to 0.05 updates per second across these runs.
+
+| Stage | 68K Doom II | 68K Duke 3D | PPC Doom II | PPC Duke 3D | 68K Home | PPC Home |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 28.86 (8.73) | 22.61 (8.78) | 30.33 (8.82) | 28.64 (8.81) | 3.25 | 2.50 |
+| Longer traces | 28.83 (8.62) | 23.08 (8.88) | 29.49 (8.88) | 28.20 (8.82) | 3.25 | 1.85 |
+| Branches | 29.08 (8.56) | 22.86 (8.92) | 30.01 (8.98) | 28.14 (9.00) | 3.30 | 2.65 |
+| Retention | 29.24 (8.68) | 23.05 (8.77) | 29.80 (8.80) | 28.95 (8.61) | 3.60 | 2.50 |
+| Lookup | 29.02 (8.45) | 23.02 (8.91) | 30.05 (8.75) | 28.70 (8.97) | 3.00 | 2.35 |
+| Three-block cycles | 28.67 (8.73) | 22.80 (8.80) | 30.33 (8.97) | 27.92 (invalid power) | 2.90 | 2.20 |
+| Optional 68K handoff | 28.83 (8.74) | 22.86 (8.74) | 29.02 (8.49) | 28.42 (8.91) | 3.05 | 2.00 |
+
+During the lookup stage Basilisk II followed 1,075,885 extra edges in
+Doom II and 15,749 in Duke. SheepShaver followed no extra edges in
+either demo. Its specialized compare/branch path ran 230,890 and
+1,306,639 times respectively. The large PPC fixed-work gain applies
+to invariant cycles. The game samples show no consistent improvement
+in power or presentation rate. Keep this branch experimental.
+
+The first branch-stage PPC desktop run failed a foreground-window
+check and was repeated. A DNS dialog interrupted a later 68K launch
+before gameplay. A fresh launch succeeded. The PPC recording chooser
+also occasionally advanced before the screenshot check. Exclude failed
+launches. Brief audio underruns occurred in both control and experimental
+sessions. Native execution alone cannot establish interpreter parity.
+
+The final verification pass covered both demos, Finder and Home Control
+on each emulator. All 67 measured windows including retries reported
+zero block and leaf error deltas. The verifier checks individual edges.
+The fused PPC routines use separate regression and checksum tests.
+No final native or verification window recorded a timer IRQ retry.
+SheepShaver VIA retries persisted at levels similar to the control.
+All 14 logged underruns recovered, including two during final native
+PPC Doom II and one during verified PPC Duke. HDMI monitor samples
+contained audio in both games. An invalid final PPC Duke power reading
+was repeated after Wi-Fi recovered. The table uses the valid repeat.
+No window ended with an active throttle flag. These short runs do
+not establish endurance or behavior at the normal 2.4 GHz ceiling.

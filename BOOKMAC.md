@@ -383,13 +383,13 @@ Frame reference reuse requires unchanged host mapping, guest RAM extent,
 stack and TOC. Recheck code-page protection before every store. A cache
 hit never substitutes previously read data for a new guest memory read.
 
-### Experimental two-block ARM64 execution
+### Experimental multi-block ARM64 execution
 
 Build only on the arm64-jit branch as described above. Leave
 MACEMU_MULTI_BLOCK unset for the earlier behavior. Use disposable disks.
 
 * Set MACEMU_ARM64_LEAF=verify and MACEMU_MULTI_BLOCK=1 to compare the
-  two native blocks with interpreter state at each edge. Inspect block_errors
+  native blocks with interpreter state at each edge. Inspect block_errors
   and linked_blocks. A zero link count means the workload did not test
   this path. The verifier checks individual blocks. The additional PPC
   cycle emitter is tested by the block suite and fixed-work checksums.
@@ -401,24 +401,37 @@ MACEMU_MULTI_BLOCK unset for the earlier behavior. Use disposable disks.
   instruction words, an eligible RAM operand and sufficient remaining
   ticks. On SheepShaver the decoder resolves the successor through the
   current block cache and validates the decode identity. The prefix may
-  return to interpretation within the successor. Compare/BC tails use
-  the original handlers. Pending interrupts stop linking.
-* For two direct PPC branches forming a closed cycle, a separate ARM64
-  routine can run up to eight additional pairs. It uses only straight-line
+  return to interpretation within the successor. Integer compare/BC tails compute
+  the CR field and branch together. Verification runs the original
+  handlers and checks CR, PC, LR and CTR. Pending interrupts stop linking.
+* For two or three direct PPC branches forming a closed cycle, a separate ARM64
+  routine can run up to eight additional laps. It uses only straight-line
   GPR code with stable checked RAM reads. It polls pending flags before
-  every block and returns the exact number completed. An odd count
-  resumes at the second guest address. Check paired_blocks separately.
+  every block and returns the exact number completed. A partial lap
+  resumes at the first unfinished block. Check paired_blocks separately.
   Stores, conditional exits, changed decode identities and cross-block
   address dependencies exclude this path.
 
-Run the existing regression scripts and the following diskless test once
+Ordinary traces stop after seven successors. Inspect trace_extensions
+for edges beyond the first successor, branch_fast for specialized
+branches, forwarded for skipped register loads and fast_hits for successful
+68K span checks or PPC candidate hits with the integer probe. The PPC
+cycle emitter retains matching register assignments across interrupt
+checks. To experiment with carrying a 68K register through X0/W3, add
+-DMACEMU_68K_CARRY to the Basilisk II C++ flags and rebuild newcpu.cpp.
+The regression executable exercises this even in a default build.
+
+Run the existing regression scripts and the following diskless tests once
 per architecture with a MACEMU_FIXED_WORK executable and its matching ROM.
 
 ```sh
-MACEMU_BENCH_CASE=multi bash BasiliskII/tests/bookmac/fixed_work.sh /path/to/benchmark /path/to/ROM
+for workload in multi trace
+do
+    MACEMU_BENCH_CASE=$workload bash BasiliskII/tests/bookmac/fixed_work.sh /path/to/benchmark /path/to/ROM
+done
 ```
 
-The test skips a trap on the forward edge and checks two million whole
+Each test skips a trap on each forward edge and checks two million whole
 loops after warmup. It requires matching checksums, zero errors, native
 work in enabled modes and at least 99% successful forward links in the
 linked modes. Interrupts can legitimately force an ordinary dispatch.
