@@ -14,7 +14,8 @@ int main() {
         assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||
                MBlock::post(op) || MBlock::cmp(op) || MBlock::rotate(op) || (op>>8)==0x4a));
     {
-        MPixel rows, tex;
+        MPixel rows, tex, mask;
+        assert(mask.compile(true,true));
         assert(rows.compile(false) && tex.compile(true));
         for (unsigned i=0;i<65536;i++) {
             Word f[16]={}, out[2];
@@ -33,6 +34,11 @@ int main() {
             uint64_t sum=uint64_t(f[2])+f[0], ext=uint64_t(x)+f[7]+(sum>>32);
             run(tex);
             assert(f[2]==Word(sum) && f[4]==(Word(ext)&f[3]) && out[1]==(ext>>32));
+            int64_t signed_sum=int64_t(int32_t(f[2]))+int32_t(f[0]);
+            sum=uint64_t(f[2])+f[0];
+            run(mask);
+            assert(f[2]==Word(sum) && ((out[1]>>29)&1)==(sum>>32));
+            assert(((out[1]>>28)&1)==(signed_sum>INT32_MAX || signed_sum<INT32_MIN));
         }
     }
     Word f[16]={}, nz;

@@ -130,25 +130,34 @@ inline PixelMode pixel_mode() {
 // every entry. Complete one iteration at a time to retain interrupt exits.
 struct MPixel {
     Page page;
-    static bool matches(const uint8_t *code,bool texture) {
+    static bool matches(const uint8_t *code,bool texture,bool masked=false) {
+        // LSR.L D4,D5 indexes the texture. A transparent texel skips
+        // the palette load and store, but still advances the column.
+        static const uint16_t column[]={0x2a02,0xe8ad,0x1c31,0x5800,0xbc3c,0xffff,0x6704,
+                                       0x14b0,0x6000,0xd5c3,0xd480,0x51c9,0xffe8};
         static const uint16_t lookup[]={0x1c31,0x4800,0x14b0,0x6000,0xd480,0xd987,0xd5cb,0xc883,0x51c9,0xffee};
         static const uint16_t double_row[]={0x2818,
             0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
             0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
             0x51c9,0xffd0};
-        const uint16_t *words=texture?lookup:double_row;
-        for (unsigned i=0;i<(texture?10u:25u);++i) {
+        const uint16_t *words=masked?column:texture?lookup:double_row;
+        for (unsigned i=0;i<(masked?13u:texture?10u:25u);++i) {
             uint16_t raw;
             memcpy(&raw,code+2*i,2);
             if (__builtin_bswap16(raw)!=words[i]) return false;
         }
         return true;
     }
-    bool compile(bool texture) {
+    bool compile(bool texture,bool masked=false) {
         Word *p=page.begin(48);
         if (!p) return false;
         *p++=landing;
-        if (texture) {
+        if (masked) {
+            // ADD.L D0,D2 defines all flags including X.
+            *p++=0xb9400803; *p++=0xb9400005;
+            *p++=0x2b050063; *p++=0xb9000803;
+            *p++=0xd53b4203; *p++=0xb9000423; // NZCV
+        } else if (texture) {
             // ADD.L D0,D2 / ADDX.L D7,D4 / AND.L D3,D4. Preserve X.
             *p++=0xb9400803; *p++=0xb9401004;
             *p++=0xb9400005; *p++=0xb9401c06; *p++=0xb9400c07;
@@ -171,12 +180,12 @@ struct MPixel {
         *p++=0x53003c60; *p++=ret;
         return page.seal(p);
     }
-    struct Result { Word data[2], nz, x, delta; };
+    struct Result { Word data[2], nz, x, delta, carry, overflow; bool skip; };
     bool run(bool texture,Word *f,const uint8_t *ram,Word base,Word size,Word pc,Result &r,
-             Word frame,Word length,unsigned long &candidates) {
-        unsigned bytes=texture?20:50;
+             Word frame,Word length,unsigned long &candidates,bool masked=false,bool repeat=false) {
+        unsigned bytes=masked?26:texture?20:50;
         if (!ram || size<4096+bytes || pc-base>size-bytes ||
-            !matches(ram+(pc-base),texture)) return false;
+            (!repeat && !matches(ram+(pc-base),texture,masked))) return false;
         ++candidates;
         if (pixel_mode()!=PixelMode::All && !(texture && pixel_mode()==PixelMode::Textures)) return false;
         auto valid=[&](Word addr,unsigned width) {
@@ -188,14 +197,20 @@ struct MPixel {
                        addr<=~Word(0)-(width-1);
             return (valid(addr,width) || video) && (addr>=pc ? addr-pc>=bytes : pc-addr>=width);
         };
-        Word value;
+        Word value,offset=f[4];
+        r.skip=false;
+        r.carry=r.overflow=0;
         if (texture) {
-            Word index=f[9]+f[4];
+            if (masked) offset=(f[4]&32)?0:f[2]>>(f[4]&31);
+            Word index=f[9]+offset;
             if (!valid(index,1) || !output(f[10],1)) return false;
             value=(f[6]&~255u)|ram[index-base];
             Word src=f[8]+Word(int16_t(value));
-            if (!valid(src,1)) return false;
-            r.data[0]=ram[src-base];
+            r.skip=masked && uint8_t(value)==255;
+            if (!r.skip) {
+                if (!valid(src,1)) return false;
+                r.data[0]=ram[src-base];
+            }
         } else {
             if (((f[8]|f[9]|f[10])&1) || !valid(f[8],4) ||
                 !output(f[9],8) || !output(f[10],8) ||
@@ -203,13 +218,17 @@ struct MPixel {
             memcpy(&value,ram+(f[8]-base),4);
             value=__builtin_bswap32(value);
         }
-        if (page.failed || (!page.code && !compile(texture))) return false;
-        if (texture) { f[6]=value; f[10]+=f[11]; }
+        if (page.failed || (!page.code && !compile(texture,masked))) return false;
+        if (texture) { f[6]=value; f[10]+=masked?f[3]:f[11]; if (masked) f[5]=offset; }
         else { f[4]=value; f[8]+=4; f[9]+=8; f[10]+=8; }
         Word low=reinterpret_cast<Word(*)(Word*,Word*)>(page.code)(f,r.data);
         r.delta=low==65535?bytes:0;
         r.nz=texture?f[4]:f[2];
-        if (texture) r.x=r.data[1];
+        if (masked) {
+            r.nz=f[2];
+            r.x=r.carry=(r.data[1]>>29)&1;
+            r.overflow=(r.data[1]>>28)&1;
+        } else if (texture) r.x=r.data[1];
         return true;
     }
 };

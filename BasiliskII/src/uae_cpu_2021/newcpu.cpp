@@ -58,7 +58,7 @@ static void profile_guest(unsigned key, unsigned family)
 #endif
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
-unsigned long pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1643,13 +1643,14 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31) &&
+	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31 || cft_map(opcode)==0x2a02) &&
 		a64leaf::multi_enabled() && !regs.spcflags && !regs.t0 && !regs.t1 &&
 		emulated_ticks<65512 && CPUType>=2 && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off &&
 		(cft_map(opcode)!=0x2818 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Textures)) {
 		static thread_local auto pixels=a64leaf::mode();
-		static thread_local a64leaf::MPixel kernels[2];
-		bool texture=cft_map(opcode)==0x1c31;
+		static thread_local a64leaf::MPixel kernels[3];
+		bool masked=cft_map(opcode)==0x2a02;
+		bool texture=masked || cft_map(opcode)==0x1c31;
 		if (pixels==a64leaf::Native || pixels==a64leaf::Verify) {
 			bool verify=pixels==a64leaf::Verify;
 			uint32 shadow[16], *file=regs.regs;
@@ -1667,28 +1668,30 @@ void m68k_do_execute (void)
 				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
 			}
 			unsigned laps=0;
-			while (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length,pixel_candidates)) {
-				unsigned count=texture?7:24;
+			while (kernels[masked?2:texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,
+					pc,r,frame,length,pixel_candidates,masked,laps!=0)) {
+				unsigned count=masked?(r.skip?8:9):texture?7:24;
+				more_loops+=masked;
 				if (verify) {
 					for (unsigned i=0;i<count;i++) {
 						unsigned raw=cft_map(ReadMacInt16(m68k_getpc()));
 						(*cpufunctbl[raw])(raw);
 					}
 					bool ok=true;
-					if (texture) ok=ReadMacInt8(dst)==r.data[0];
+					if (texture) ok=r.skip || ReadMacInt8(dst)==r.data[0];
 					else for (unsigned i=0;i<2;i++)
 						ok &= ReadMacInt32(row+4*i)==r.data[i] && ReadMacInt32(dst+4*i)==r.data[i];
 					if (!ok || memcmp(file,regs.regs,sizeof shadow) || pc+r.delta!=m68k_getpc() ||
 						GET_XFLG()!=r.x || GET_NFLG()!=(r.nz>>31) || GET_ZFLG()!=(!r.nz) ||
-						GET_CFLG() || GET_VFLG()) { ++block_errors; pixels=a64leaf::Off; }
+						GET_CFLG()!=r.carry || GET_VFLG()!=r.overflow) { ++block_errors; pixels=a64leaf::Off; }
 				} else {
-					if (texture) WriteMacInt8(dst,r.data[0]);
+					if (texture) { if (!r.skip) WriteMacInt8(dst,r.data[0]); }
 					else for (unsigned i=0;i<2;i++) {
 						WriteMacInt32(row+4*i,r.data[i]);
 						WriteMacInt32(dst+4*i,r.data[i]);
 					}
 					SET_XFLG(r.x); SET_NFLG(r.nz>>31); SET_ZFLG(!r.nz);
-					SET_VFLG(0); SET_CFLG(0);
+					SET_VFLG(r.overflow); SET_CFLG(r.carry);
 					m68k_setpc(pc+r.delta);
 				}
 				++pixel_loops;
@@ -1698,8 +1701,9 @@ void m68k_do_execute (void)
 				guest_executed+=count-(laps==0);
 #endif
 				// Retire each DBRA before polling again. Each iteration
-				// checks the code and both new output spans independently.
-				if (++laps==8 || texture || r.delta || regs.spcflags || regs.t0 || regs.t1 ||
+				// checks its new operands. Earlier stores cannot alias the
+				// matched instructions, and no callbacks run within a batch.
+				if (++laps==8 || r.delta || regs.spcflags || regs.t0 || regs.t1 ||
 					emulated_ticks>=65512 || pixels==a64leaf::Off) break;
 				row=file[9];
 				dst=file[10];
