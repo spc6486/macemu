@@ -62,7 +62,8 @@ static void profile_guest(unsigned key, unsigned family)
 #ifdef MACEMU_ARM64_LEAF
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
-unsigned long block_ops, block_errors, block_loads;
+unsigned long block_ops, block_errors, block_loads, linked_blocks;
+unsigned long paired_blocks;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -652,6 +653,9 @@ void powerpc_cpu::execute(uint32 entry)
 	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
     // lwzx / add / neg / extsb / mullw / b start. EXTSB writes a scratch GPR.
     const uint32 unary[]={0x7c64282e,0x7cc61a14,0x7cc600d0,0x7c690774,0x7cc641d6,0x4bffffec};
+    // lwzx / add / b +8 / trap / lwzx / xor / mullw / addi / b start
+    const uint32 multi[]={0x7c64282e,0x7cc61a14,0x48000008,0x7fe00008,
+                          0x7c64282e,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffe0};
     const uint32 store[]={0x7cc63a14,0x38c60001,0x7cc641d6,0x38c60001,0x7cc4292e,0x4200ffec};
     const uint32 floating[]={0xfcc6082a,0xfce03050,0xfd003a10,0xfcc04090,0xfca03110,0x4bffffec};
     // srw r0,r6,r10 / lbzx r0,r7,r0 / add r6,r6,r0 / b start.
@@ -659,10 +663,10 @@ void powerpc_cpu::execute(uint32 entry)
     const uint32 raster_loop[]={0x7cc05430,0x7c0700ae,0x7cc60214,0x4bfffff4};
     if (bench.store) ctr()=bench.warm+bench.rounds+1;
     if (bench.floating) { fpr(6)=0; fpr(1)=1; fpscr()=0; }
-	for (unsigned i=0;i<(bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
+	for (unsigned i=0;i<(bench.multi?9u:bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
-        const uint32 *program=bench.unary?unary:bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
+        const uint32 *program=bench.multi?multi:bench.unary?unary:bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         // Repeat the four unary operations, preserving a single FPSCR update.
         uint32 op=bench.long_fp ? (i==13?0x4bffffccu:i?floating[1+(i-1)%4]:floating[0]) : program[i];
         if (!i && bench.word) op=0xa0640004; // lhz r3,4(r4)
@@ -795,6 +799,13 @@ void powerpc_cpu::execute(uint32 entry)
 					a64leaf::PBlock::indexed(op) ||
 					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
+				if (a64leaf::multi_candidates()) {
+					unsigned k=op>>26, xo=op&2047;
+					if (a64leaf::PBlock::load_op(op) || k==14 || k==15 || k==24 || k==25 ||
+						a64leaf::PBlock::unary_integer(op) ||
+						(k==31 && (xo==888 || xo==80 || xo==632 || xo==56 || xo==48 || xo==1072)))
+						bi->probes|=4;
+				}
 				if (op>>26==63) bi->probes|=8;
 				// Adaptive execution needs enough repeated work to amortize
 				// dispatch. Decide once per decoded block, never per opcode.
@@ -830,6 +841,9 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				static thread_local auto mode = a64leaf::mode();
+				static thread_local a64leaf::PBlock integer_blocks[512];
+				a64leaf::PBlock *source=nullptr;
+				const uint8 *first_data=nullptr;
 				const bool expanded=mode==a64leaf::Verify || mode==a64leaf::Transfers ||
 					mode==a64leaf::Combined;
 				const bool raster=expanded && (bi->probes&2);
@@ -942,9 +956,8 @@ void powerpc_cpu::execute(uint32 entry)
 					mode!=a64leaf::Off && !is_logging()) {
 					// Keep raster prefixes out of the legacy cache so verifier and
 					// isolated runs see the same raster collisions.
-					static thread_local a64leaf::PBlock blocks[512];
 					unsigned slot=((pc()>>2)^(pc()>>10))&255;
-					auto &block=blocks[slot+(raster?256:0)];
+					auto &block=integer_blocks[slot+(raster?256:0)];
 					if (block.ready(bi->di,bi->size,raster,bi->decode_id) && (mode!=a64leaf::Adaptive || block.cost.allowed())) {
 						bool sample=mode==a64leaf::Adaptive && block.cost.trial();
 						bool checking=sample || mode==a64leaf::Verify;
@@ -961,6 +974,8 @@ void powerpc_cpu::execute(uint32 entry)
 						uint32 next=block.run(pc(),file,link,RAMBaseHost,RAMBase,RAMSize,ok,&validated,&store,&count,block.conditional?cr().get():0,&carry);
 						if (ok) {
 							prefix=block.n;
+							source=&block;
+							first_data=validated;
 							if (raster) render_ops+=prefix;
 							block_ops+=prefix;
 							block_loads+=block.loads;
@@ -1094,6 +1109,88 @@ void powerpc_cpu::execute(uint32 entry)
 						}
 					}
 				}
+				// Preserve the decoder's condition and branch semantics when
+				// an integer prefix ends immediately before a compare/BC.
+				// No guest memory access or callback can occur in this tail.
+				if (a64leaf::multi_enabled() && source && prefix &&
+					prefix+2==bi->size && (bi->di[prefix+1].opcode>>26)==16) {
+					uint32 cmp=bi->di[prefix].opcode, k=cmp>>26;
+					if ((k==10 || k==11 || (k==31 && ((cmp&2047)==0 || (cmp&2047)==64))) &&
+						!(cmp&0x00600000)) {
+						bi->di[prefix].execute(this,cmp);
+						bi->di[prefix+1].execute(this,bi->di[prefix+1].opcode);
+						prefix+=2;
+					}
+				}
+				// Only link complete decoded integer blocks. Resolve the
+				// successor through the live guest cache on every transition.
+				if (a64leaf::multi_enabled() && (mode==a64leaf::Native || mode==a64leaf::Verify)
+					&& prefix==bi->size && pc()!=bi->pc && !changed_code &&
+					!is_logging() && spcflags().empty()
+#ifdef MACEMU_FIXED_WORK
+					&& (!bench.multi || pc()!=bench.start_pc)
+#endif
+				) {
+					block_info *dest=my_block_cache.find(pc());
+					if (dest && (dest->probes&4)) {
+						auto &next=integer_blocks[((pc()>>2)^(pc()>>10))&255];
+						if (&next!=source && next.ready(dest->di,dest->size,false,dest->decode_id) &&
+							!next.guarded && !next.store_width) {
+							bool verify=mode==a64leaf::Verify, ok;
+							uint32 shadow[32], link=lr(), count=ctr();
+							if (verify) memcpy(shadow,regs().gpr,sizeof shadow);
+							const uint8 *second_data=nullptr;
+							uint32 out=next.run(pc(),verify?shadow:regs().gpr,link,RAMBaseHost,
+								RAMBase,RAMSize,ok,&second_data,nullptr,&count,cr().get());
+							if (ok) {
+								if (verify) {
+									for (unsigned i=0;i<next.n;i++)
+										dest->di[i].execute(this,dest->di[i].opcode);
+									if (pc()!=out || lr()!=link || ctr()!=count ||
+										memcmp(shadow,regs().gpr,sizeof shadow)) {
+										++block_errors;
+										mode=a64leaf::Off;
+									}
+								} else {
+									pc()=out;
+									lr()=link;
+									if (next.conditional) ctr()=count;
+								}
+								if (!verify && source && out==bi->pc && source!=&next
+#ifdef MACEMU_FIXED_WORK
+									&& bench.completed+9<(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds)
+#endif
+								) {
+									static thread_local a64leaf::PPair pairs[64];
+									auto &pair=pairs[(out>>2)&63];
+									if (pair.ready(*source,next,out,dest->pc)) {
+										uint32 edges=pair.run(regs().gpr,spcflags().pending_address(),first_data,second_data);
+										unsigned a=(edges+1)/2, b=edges/2;
+										if (edges&1) pc()=dest->pc;
+										paired_blocks+=edges;
+										block_ops+=a*source->n+b*next.n;
+										block_loads+=a*source->loads+b*next.loads;
+										linked_blocks+=b;
+#ifdef MACEMU_COUNT_GUEST
+										guest_executed+=a*source->n+b*next.n;
+#endif
+#ifdef MACEMU_FIXED_WORK
+										bench.completed+=a;
+#endif
+									}
+								}
+								bi=dest;
+								prefix=next.n;
+								++linked_blocks;
+								block_ops+=prefix;
+								block_loads+=next.loads;
+#ifdef MACEMU_COUNT_GUEST
+								guest_executed+=dest->size;
+#endif
+							}
+						}
+					}
+				}
 #endif
 				const int r = (bi->size-prefix) % 4;
 				di = bi->di + prefix + r;
@@ -1112,7 +1209,19 @@ void powerpc_cpu::execute(uint32 entry)
 				if (bench.store && (ctr()!=bench.warm+bench.rounds-bench.completed ||
                     vm_read_memory_4(RAMBase+8192)!=regs().gpr[6])) _Exit(6);
                 if (bench.floating && (fpr(5)!=-fpr(6) || (fpscr()&0x1f000)!=0x4000)) _Exit(7);
+                if (bench.multi && pc()==bench.start_pc+16) {
+                    bi=my_block_cache.find(pc());
+                    if (!bi) break;
+                    continue;
+                }
                 bench.step(pc(),bench.floating?uint32(fpr(6)):regs().gpr[6],block_ops,block_errors);
+                if (bench.multi) {
+                    // Diskless tests have no guest interrupt handler. Consume
+                    // pending notifications only at a complete lap boundary.
+                    spcflags().clear(SPCFLAG_CPU_TRIGGER_INTERRUPT | SPCFLAG_CPU_HANDLE_INTERRUPT);
+                    bi=my_block_cache.find(pc());
+                    if (!bi) break;
+                }
 				continue;
 #endif
 #ifdef MACEMU_HAVE_TICK_WAIT

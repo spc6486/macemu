@@ -58,6 +58,25 @@ inline Mode mode() {
     return s && !strcmp(s, "1") ? Native : Off;
 }
 
+// Multi-block execution is independently opt-in. No successor pointer is
+// retained across dispatches. Each edge revalidates its destination.
+inline bool multi_enabled() {
+    static const bool on=[] {
+        const char *s=getenv("MACEMU_MULTI_BLOCK");
+        return s && !strcmp(s,"1");
+    }();
+    return on;
+}
+
+// The single control decodes identical candidates without following edges.
+inline bool multi_candidates() {
+    static const bool enabled=[] {
+        const char *s=getenv("MACEMU_MULTI_BLOCK");
+        return s && (!strcmp(s,"1") || !strcmp(s,"single"));
+    }();
+    return enabled;
+}
+
 // Prefix consists solely of non-recording register and immediate integer operations.
 // Cache keys include all native inputs except for the register file.
 struct PPC {

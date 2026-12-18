@@ -382,3 +382,43 @@ Reassign its thread-local serial on every decode, including storage reuse.
 Frame reference reuse requires unchanged host mapping, guest RAM extent,
 stack and TOC. Recheck code-page protection before every store. A cache
 hit never substitutes previously read data for a new guest memory read.
+
+### Experimental two-block ARM64 execution
+
+Build only on the arm64-jit branch as described above. Leave
+MACEMU_MULTI_BLOCK unset for the earlier behavior. Use disposable disks.
+
+* Set MACEMU_ARM64_LEAF=verify and MACEMU_MULTI_BLOCK=1 to compare the
+  two native blocks with interpreter state at each edge. Inspect block_errors
+  and linked_blocks. A zero link count means the workload did not test
+  this path. The verifier checks individual blocks. The additional PPC
+  cycle emitter is tested by the block suite and fixed-work checksums.
+* Use MACEMU_ARM64_LEAF=1 with MACEMU_MULTI_BLOCK=single as the control
+  with the same PPC candidate set. Change single to 1 for linked execution.
+  Use MACEMU_ARM64_LEAF=0 with both switches otherwise unset to measure
+  the interpreter in the same experimental executable.
+* On Basilisk II a link requires a warm matching destination, unchanged
+  instruction words, an eligible RAM operand and sufficient remaining
+  ticks. On SheepShaver the decoder resolves the successor through the
+  current block cache and validates the decode identity. The prefix may
+  return to interpretation within the successor. Compare/BC tails use
+  the original handlers. Pending interrupts stop linking.
+* For two direct PPC branches forming a closed cycle, a separate ARM64
+  routine can run up to eight additional pairs. It uses only straight-line
+  GPR code with stable checked RAM reads. It polls pending flags before
+  every block and returns the exact number completed. An odd count
+  resumes at the second guest address. Check paired_blocks separately.
+  Stores, conditional exits, changed decode identities and cross-block
+  address dependencies exclude this path.
+
+Run the existing regression scripts and the following diskless test once
+per architecture with a MACEMU_FIXED_WORK executable and its matching ROM.
+
+```sh
+MACEMU_BENCH_CASE=multi bash BasiliskII/tests/bookmac/fixed_work.sh /path/to/benchmark /path/to/ROM
+```
+
+The test skips a trap on the forward edge and checks two million whole
+loops after warmup. It requires matching checksums, zero errors, native
+work in enabled modes and at least 99% successful forward links in the
+linked modes. Interrupts can legitimately force an ordinary dispatch.

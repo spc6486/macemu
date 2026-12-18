@@ -19,6 +19,38 @@ export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 export HOME=$tmp XDG_CONFIG_HOME=$tmp/.config MACEMU_BENCH_EMPTY=1 SDL_AUDIODRIVER=dummy
 mkdir -p "$XDG_CONFIG_HOME"
 printf 'rom %s\nramsize 67108864\nnocdrom true\nfloppy /dev/null\n' "$rom" >"$tmp/prefs"
+if [[ ${MACEMU_BENCH_CASE:-} == multi ]]; then
+    # One forward edge into the second block, one backedge per round.
+    # Interleave controls to reduce bias from changing Pi temperature.
+    for mode in verify off single linked linked single off single off linked off linked single linked off single; do
+        native=1
+        link=0
+        case "$mode" in
+            verify) link=1; native=verify ;;
+            linked) link=1 ;;
+            single) link=single ;;
+            off) native=0 ;;
+        esac
+        echo "$bin $mode"
+        MACEMU_MULTI_BLOCK=$link MACEMU_ARM64_LEAF=$native timeout -k 2 25 "$bin" \
+            --nogui true --screen win/640/480 --config "$tmp/prefs" >"$tmp/run" 2>&1 ||
+            { cat "$tmp/run" >&2; exit 1; }
+        grep '^FIXED .* errors=0$' "$tmp/run"
+        grep '^LINKS ' "$tmp/run"
+        if [[ $link == 1 ]]; then
+            # A host notification may force a normal dispatch at any edge.
+            awk '/^LINKS / {ok=($2>=1980000 && $2<=2000000)} END {exit !ok}' "$tmp/run"
+        else
+            grep -qx 'LINKS 0' "$tmp/run"
+        fi
+        if [[ $mode == off ]]; then
+            grep -q '^FIXED .* native=0 ' "$tmp/run"
+        else
+            grep -q '^FIXED .* native=[1-9]' "$tmp/run"
+        fi
+    done
+    exit 0
+fi
 test_mode=${MACEMU_BENCH_MODE:-1}
 case "$test_mode" in
     1|adaptive) ;;

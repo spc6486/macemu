@@ -56,6 +56,36 @@ int main() {
     assert(load.base==9 && load.run(f,addr,nz)==14);
     assert(f[0]==0x80000001 && f[1]==0x18000 && nz==f[1]);
     struct Insn { Word opcode; };
+    {
+        Insn head[]={{0x7c64282e},{0x7cc61a14},{0x48000008}};
+        Insn tail[]={{0x7c64282e},{0x7cc63a78},{0x7cc641d6},{0x38c60001},{0x4bffffe0}};
+        PBlock a,b;
+        for (unsigned i=0;i<33;i++) {
+            a.ready(head,3,false,10);
+            b.ready(tail,5,false,11);
+        }
+        PPair pair;
+        assert(!pair.ready(a,b,100,120)); // incorrect edge
+        assert(pair.ready(a,b,100,116));
+        Word flags=1, regs[32]={};
+        assert(pair.run(regs,&flags,nullptr,nullptr)==0);
+        flags=0;
+        for (unsigned j=0;j<10000;j++) {
+            Word x=rand(), y=rand(), input=regs[6]=rand(), ar=__builtin_bswap32(x), br=__builtin_bswap32(y);
+            regs[7]=4; regs[8]=3;
+            for (unsigned i=0;i<PPair::laps;i++) input=((input+x)^4u)*3u+1;
+            assert(pair.run(regs,&flags,(uint8_t*)&ar,(uint8_t*)&br)==2*PPair::laps);
+            assert(regs[3]==y && regs[6]==input);
+        }
+        assert(b.ready(tail,5,false,12));
+        assert(!pair.ready(a,b,100,116)); // replaced descriptor
+        PPair other;
+        b.modified|=1u<<4;
+        assert(!other.ready(a,b,100,116)); // writes head address
+        b.modified=0;
+        b.ops[4]|=1;
+        assert(!other.ready(a,b,100,116)); // link register side effect
+    }
     Insn code[]={{0x80640000},{0x3883ffff},{0x7ca41a14},{0x7cc521d6},{0x4bfffff1}};
     PBlock p;
     bool ok;

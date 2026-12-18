@@ -538,3 +538,67 @@ translation. Both maintained 60.1 ticks/s. All 275 trace samples per
 run showed zero underruns, with no timer retry or audio recovery message.
 The two earlier interruptions remain unexplained. Short recovered audio
 underruns also occurred elsewhere during the longer test sequence.
+
+### Two-block execution on BookMac, 18 December 2026
+
+The experimental branch now links a second translated block and can
+emit a bounded two-block PPC cycle. The production binaries were left
+unchanged. All comparisons used the same Pi with a 1 GHz ceiling.
+Controls used the experimental executable with translation disabled or
+with the same candidates and linking disabled.
+
+Diskless median thread CPU milliseconds across five interleaved samples
+of two million loops each, after 50,000 warmup rounds. All checksums
+matched. Each linked timing sample completed at least 1,999,993 forward
+links. Each benchmark exercises different guest instructions, so compare
+columns within a row.
+
+| Emulator | Interpreter | Single block | Linked |
+| --- | ---: | ---: | ---: |
+| Basilisk II | 479.69 | 520.83 | 407.78 |
+| SheepShaver | 245.86 | 416.60 | 74.35 |
+
+The first PPC implementation spent 371 ms following individual edges.
+Emitting a bounded cycle removed most of that dispatch cost. The new
+cycle test checks 10,000 randomized inputs, pending interrupts at entry,
+address dependencies, link-register changes and decode replacement.
+The test harness consumes synthetic PPC interrupt notifications at lap
+boundaries because the diskless workload has no guest OS interrupt handler.
+
+The first three-way comparison used 35-second windows on disposable
+7.5.5 images. Captures showed moving Doom II gameplay and the Duke 3D
+recording. Duke windows can include the end of loading. SDL presentations
+per second measure updates to the host display, not game simulation speed.
+Power is mean whole-device output in watts.
+
+| Game | Off | Single | Linked | W off / single / linked | Links |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Basilisk II Doom II | 27.02 | 25.87 | 26.79 | 8.76 / 8.70 / 8.72 | 2,260,988 |
+| Basilisk II Duke 3D | 24.13 | 23.08 | 23.07 | 8.63 / 8.67 / 8.89 | 68,151 |
+| SheepShaver Doom II | 29.50 | 27.79 | 27.16 | 8.53 / 8.66 / 8.81 | 85,866 |
+| SheepShaver Duke 3D | 33.10 | 28.04 | 28.99 | 8.71 / 8.90 / 8.64 | 432,300 |
+
+The fast PPC cycle counter stayed at zero in both games. Both use
+control flow outside the stable direct-cycle subset. The verifier
+reported no register mismatches. Finder and Home Control foreground
+sessions lasted 20 seconds each. Basilisk II linked about 59,000 edges
+per window. SheepShaver linked none in the native desktop samples.
+There was no consistent power saving. The first linked Basilisk II Home
+Control sample saw a recovered audio underrun. The repeat was clean.
+
+Reverse-order 45-second runs also showed lower presentation rates with
+linking enabled. Exclude the two SheepShaver interpreter repeats from
+performance conclusions because their final soft-temperature flags were
+active. In Basilisk II Duke the traces showed transient tick and frame
+stalls with audio IRQs pending under both modes. The timer retried 18
+times with translation disabled and 56 times with linking. Each episode
+recovered. Inspect traces and logs because the underrun counter returns
+to zero after recovery.
+
+A further 60-second Basilisk II Duke pair disabled scheduled mid-window
+screenshots but kept the initial motion checks. Both modes sustained
+60.11 ticks/s with zero timer retries and no audio underruns. The
+interpreter sample ended with a soft-temperature flag. These repeats
+do not identify the cause of the earlier stalls. Keep multi-block
+execution disabled in production. The fixed-work win depends on tightly
+repeated edges that the game traces seldom exercise.

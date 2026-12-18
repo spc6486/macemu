@@ -8,6 +8,7 @@
 #ifndef MACEMU_ARM64_LEAF
 #error "fixed work requires the experimental ARM64 interpreter"
 #endif
+extern unsigned long linked_blocks;
 struct FixedWork {
     static constexpr unsigned rounds=2000000, warm=50000;
     static constexpr uint32_t input=0x13579bdf;
@@ -21,10 +22,11 @@ struct FixedWork {
 #endif
     const bool scaled=selected("scaled"), displaced=selected("displaced");
     const bool word=selected("word") || scaled || displaced;
+    const bool multi=selected("multi");
     const bool unary=selected("unary");
     unsigned completed=0;
     uint32_t start_pc;
-    unsigned long baseline=0;
+    unsigned long baseline=0, links=0;
     uint64_t wall=0,cpu=0;
     static uint64_t ns(clockid_t id) {
         timespec t;
@@ -48,7 +50,7 @@ struct FixedWork {
     void step(uint32_t pc,uint32_t value,unsigned long native,unsigned long errors) {
         if (pc!=start_pc || errors) _Exit(4);
         if (++completed==warm) {
-            baseline=native;
+            baseline=native; links=linked_blocks;
             cpu=ns(CLOCK_THREAD_CPUTIME_ID);
             wall=ns(CLOCK_MONOTONIC);
         }
@@ -78,6 +80,7 @@ struct FixedWork {
             ref=(ref+input)^4u;
 #endif
         }
+        if (multi) fprintf(stderr,"LINKS %lu\n",linked_blocks-links);
         fprintf(stderr,"FIXED rounds=%u checksum=%08x expected=%08x wall_ns=%llu cpu_ns=%llu native=%lu errors=%lu\n",
             rounds,value,ref,(unsigned long long)wall,(unsigned long long)cpu,native-baseline,errors);
         fflush(stderr);

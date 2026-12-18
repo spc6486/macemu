@@ -462,6 +462,7 @@ struct FBlock {
 // Translate up to twelve operations and optionally consume a direct branch.
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
+    Word modified=0, inputs=0, body_words=0;
     Cost cost;
     static constexpr unsigned limit=16;
     Word ops[limit+1]={};
@@ -667,6 +668,9 @@ struct PBlock {
                        (!indexed(ops[0]) || !(w.dirty&(Word(1)<<b)));
         Word *body_end=w.p;
         w.flush();
+        modified=w.dirty;
+        inputs=loads?((a?Word(1)<<a:0)|(indexed(ops[0])?Word(1)<<b:0)):0;
+        body_words=guarded?0:Word(w.p-start-1);
         if (guarded) w.constant(0,1);
         *w.p++=ret;
         chain=nullptr;
@@ -826,6 +830,55 @@ struct PBlock {
         if (disp&0x02000000) disp|=0xfc000000;
         if (br&1) link=pc+4*n;
         return ((br&2)?0:pc+4*(n-1))+disp;
+    }
+};
+
+// A two-block PowerPC cycle. Only relocate straight-line native bodies
+// produced for pure GPR operations and validated, invariant RAM reads.
+// Both bodies flush guest registers before the next interrupt check.
+struct PPair {
+    Page page;
+    uint64_t first=0,second=0;
+    static constexpr unsigned laps=8;
+    static bool edge(const PBlock &b,Word from,Word to) {
+        if (!b.n || !b.branch || b.guarded || b.store_width || b.conditional ||
+            !b.body_words || b.page.failed || !b.matched) return false;
+        Word op=b.ops[b.n-1];
+        if ((op&0xfc000003)!=0x48000000) return false;
+        Word d=op&0x03fffffc;
+        return from+4*(b.n-1)+(d&0x02000000?d|0xfc000000:d)==to;
+    }
+    bool ready(const PBlock &a,const PBlock &b,Word pc,Word target) {
+        if (page.failed || !edge(a,pc,target) || !edge(b,target,pc) ||
+            ((a.modified|b.modified)&(a.inputs|b.inputs))) return false;
+        if (first==a.matched && second==b.matched) return true;
+        // A collision falls back. Do not toggle page permissions in hot loops.
+        if (first || a.body_words+b.body_words>100) return false;
+        Word *p=page.begin(4+laps*(10+a.body_words+b.body_words));
+        if (!p) return false;
+        *p++=landing;
+        Word *stops[2*laps];
+        for (unsigned i=0;i<2*laps;i++) {
+            const PBlock &part=(i&1)?b:a;
+            *p++=mov16(15,i);
+            *p++=0xf9400050; // ldr x16,[x2]
+            *p++=0x88dffe10; // ldar w16,[x16]
+            stops[i]=p++;
+            *p++=(i&1)?0xf9400841:0xf9400441; // ldr x1,[x2,#16 or #8]
+            memcpy(p,part.page.code+1,part.body_words*sizeof(Word));
+            p+=part.body_words;
+        }
+        *p++=mov16(15,2*laps);
+        for (auto stop:stops) *stop=0x35000010|(Word(p-stop)<<5);
+        *p++=0x2a0f03e0; // mov w0,w15
+        *p++=ret;
+        if (!page.seal(p)) return false;
+        first=a.matched; second=b.matched;
+        return true;
+    }
+    Word run(Word *file,const Word *flags,const uint8_t *a,const uint8_t *b) const {
+        const void *args[]={flags,a,b};
+        return reinterpret_cast<Word(*)(Word*,const void*,const void**)>(page.code)(file,nullptr,args);
     }
 };
 
