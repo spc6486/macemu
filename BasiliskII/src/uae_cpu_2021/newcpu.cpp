@@ -1646,8 +1646,8 @@ void m68k_do_execute (void)
 	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31 || cft_map(opcode)==0x2a02) &&
 		a64leaf::multi_enabled() && !regs.spcflags && !regs.t0 && !regs.t1 &&
 		emulated_ticks<65512 && CPUType>=2 && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off &&
-		(cft_map(opcode)!=0x2818 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Textures)) {
-		static thread_local auto pixels=a64leaf::mode();
+		(cft_map(opcode)!=0x2a02 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)) {
+		static thread_local auto pixels=a64leaf::pixels_only()?a64leaf::Native:a64leaf::mode();
 		static thread_local a64leaf::MPixel kernels[3];
 		bool masked=cft_map(opcode)==0x2a02;
 		bool texture=masked || cft_map(opcode)==0x1c31;

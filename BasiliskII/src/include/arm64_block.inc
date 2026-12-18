@@ -114,20 +114,28 @@ struct LoopFilter {
 };
 // Keep the matched control independent of the multi-block switch.
 // Both paths classify the same loops. Only the enabled path translates.
-enum class PixelMode { Off, Control, Textures, All };
+// A selective run leaves mode() Off for the general block caches.
+inline bool pixels_only() {
+    static const bool only=[] {
+        const char *s=getenv("MACEMU_ARM64_LEAF");
+        return s && !strcmp(s,"pixels");
+    }();
+    return only;
+}
+enum class PixelMode { Off, Control, Standard, All };
 inline PixelMode pixel_mode() {
     static const PixelMode on=[] {
         const char *s=getenv("MACEMU_PIXEL_LOOPS");
         if (s && !strcmp(s,"control")) return PixelMode::Control;
-        if (s && !strcmp(s,"1")) return PixelMode::Textures;
+        if (s && !strcmp(s,"1")) return PixelMode::Standard;
         if (s && !strcmp(s,"all")) return PixelMode::All;
         return PixelMode::Off;
     }();
     return on;
 }
 
-// Two DBRA rendering kernels. Match the full instruction stream at
-// every entry. Complete one iteration at a time to retain interrupt exits.
+// DBRA rendering kernels. Check the full instruction stream on entry.
+// No store in the bounded batch may alias the matched code.
 struct MPixel {
     Page page;
     static bool matches(const uint8_t *code,bool texture,bool masked=false) {
@@ -187,7 +195,7 @@ struct MPixel {
         if (!ram || size<4096+bytes || pc-base>size-bytes ||
             (!repeat && !matches(ram+(pc-base),texture,masked))) return false;
         ++candidates;
-        if (pixel_mode()!=PixelMode::All && !(texture && pixel_mode()==PixelMode::Textures)) return false;
+        if (pixel_mode()!=PixelMode::All && (masked || pixel_mode()!=PixelMode::Standard)) return false;
         auto valid=[&](Word addr,unsigned width) {
             return addr-base>=4096 && addr-base<=size-width && addr>=base &&
                    addr<=~Word(0)-(width-1);

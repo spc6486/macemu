@@ -803,10 +803,11 @@ void powerpc_cpu::execute(uint32 entry)
 					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
 				if (a64leaf::multi_enabled() && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off) {
-                    unsigned kind=a64leaf::PPixel::classify(bi->di,bi->size);
-                    if (kind!=a64leaf::PPixel::Advance || a64leaf::pixel_mode()!=a64leaf::PixelMode::Textures)
-                        bi->probes|=kind<<5;
-                }
+					unsigned kind=a64leaf::PPixel::classify(bi->di,bi->size);
+					bool extra=kind==a64leaf::PPixel::Advance || kind==a64leaf::PPixel::Pair;
+					if (!extra || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)
+						bi->probes|=kind<<5;
+				}
 				if (a64leaf::multi_candidates()) {
 					unsigned k=op>>26, xo=op&2047;
 					if (a64leaf::PBlock::load_op(op) || k==14 || k==15 || k==24 || k==25 ||
@@ -857,7 +858,8 @@ void powerpc_cpu::execute(uint32 entry)
 				const bool raster=expanded && (bi->probes&2);
 				unsigned kind=bi->probes>>5;
 				if (kind) ++pixel_candidates;
-				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control && (mode==a64leaf::Native || mode==a64leaf::Verify) &&
+				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control &&
+					(a64leaf::pixels_only() || mode==a64leaf::Native || mode==a64leaf::Verify) &&
 					!is_logging() && spcflags().empty()) {
 					static thread_local a64leaf::PPixel kernels[3];
 					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
