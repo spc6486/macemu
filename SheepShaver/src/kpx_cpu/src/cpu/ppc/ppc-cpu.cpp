@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long paired_blocks, trace_extensions, branch_fast, forwarded;
+unsigned long paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -1159,8 +1159,11 @@ void powerpc_cpu::execute(uint32 entry)
 					&& (!bench.multi || pc()!=bench.start_pc)
 #endif
 					;++depth) {
-					block_info *dest=my_block_cache.find(pc());
+					// A cold edge falls back to ordinary dispatch. Avoid walking
+					// the collision list twice or holding a stale code pointer.
+					block_info *dest=my_block_cache.fast_find(pc());
 					if (dest && (dest->probes&4)) {
+						++fast_hits;
 						auto &next=integer_blocks[((pc()>>2)^(pc()>>10))&255];
 						if (&next!=source && next.ready(dest->di,dest->size,false,dest->decode_id) &&
 							!next.guarded && !next.store_width) {

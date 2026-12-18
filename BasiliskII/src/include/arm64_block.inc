@@ -116,7 +116,19 @@ struct MBlock {
     Cost cost;
     static constexpr unsigned limit=10;
     unsigned n=0, hits=0;
-    uint16_t words[limit]={};
+    uint16_t words[limit]={}, encoded[limit]={};
+    void snapshot() {
+        for (unsigned i=0;i<n;i++) encoded[i]=__builtin_bswap16(words[i]);
+    }
+    // Caller has checked the complete instruction window lies in RAM.
+    // Compare only the translated span, including extension words.
+    bool matches(const uint8_t *ram,bool scaled) {
+        if (!n || page.failed || (!scaled && indexed(words[0]) && (words[1]&0x0600)))
+            return false;
+        if (memcmp(ram,encoded,2*n)) return miss();
+        misses=0;
+        return true;
+    }
     Page page;
     unsigned misses=0;
     bool miss() {
@@ -135,6 +147,7 @@ struct MBlock {
     // ROL.L #8,Dn followed by MOVE.B Dm,Dn discards the rotated byte
     // and defines all flags except X. Stop before the first unrelated op.
     bool pack_pairs(unsigned pairs) {
+        snapshot();
         cost=Cost{};
         Word *start=page.begin(64);
         if (!start) return false;
@@ -210,6 +223,7 @@ struct MBlock {
                (op&0xfff8)==0x4a40 || (op&0xfff8)==0x4a00;
     }
     bool compile() {
+        snapshot();
         cost=Cost{};
         Word *start=page.begin(128);
         if (!start) return false;

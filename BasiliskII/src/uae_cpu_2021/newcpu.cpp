@@ -57,7 +57,7 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
-unsigned long trace_extensions, branch_fast, forwarded;
+unsigned long trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1664,7 +1664,7 @@ void m68k_do_execute (void)
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
 			if ((mode!=a64leaf::Adaptive || b.cost.allowed()) &&
-				b.ready(fetch,CPUType>=2) && (b.base<0 ||
+				(b.n ? b.matches(RAMBaseHost+(pc-RAMBaseMac),CPUType>=2) : b.ready(fetch,CPUType>=2)) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
 				bool sample=mode==a64leaf::Adaptive && b.cost.trial();
@@ -1712,7 +1712,7 @@ void m68k_do_execute (void)
 						if ((bench.post && !bench.stream) || bench.completed+1==
 							(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds)) break;
 #endif
-						if (!b.ready(fetch,CPUType>=2)) break;
+						if (!b.matches(RAMBaseHost+(pc-RAMBaseMac),CPUType>=2)) break;
 						if (data && b.address(file)!=RAMBaseMac+uint32(data-RAMBaseHost)) {
 							data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,file);
 							if (!data) break;
@@ -1750,10 +1750,10 @@ void m68k_do_execute (void)
 #endif
 					;++depth) {
 					auto &next=blocks[((target>>1)^(target>>10))&255];
-					auto read=[&](unsigned i) { return ReadMacInt16(target+2*i); };
 					const uint8 *operand=nullptr;
-					if (&next!=&b && next.n && next.ready(read,CPUType>=2) &&
+					if (&next!=&b && next.matches(RAMBaseHost+(target-RAMBaseMac),CPUType>=2) &&
 						(next.base<0 || (operand=next.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
+						++fast_hits;
 						regs.fault_pc=target;
 						if (checking) memcpy(shadow,regs.regs,sizeof(shadow));
 						x=GET_XFLG();

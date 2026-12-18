@@ -33,6 +33,14 @@ int main() {
         unsigned test[]={0x4a80,0x60fc|(cc<<8)};
         for (int j=0;j<32;j++) tst.ready([&](unsigned k){return test[k];});
         assert(tst.n==2 && tst.alternate);
+        uint8_t bytes[]={0,0x4a,0x80,uint8_t(0x60|cc),0xfc,0};
+        assert(tst.matches(bytes+1,false));
+        for (unsigned j=1;j<=4;j++) {
+            bytes[j]^=1;
+            assert(!tst.matches(bytes+1,false));
+            bytes[j]^=1;
+        }
+        assert(tst.matches(bytes+1,false));
         MBlock::Carry carried;
         f[0]=42;
         tst.run(f,nullptr,nz,nullptr,nullptr,&carried);
