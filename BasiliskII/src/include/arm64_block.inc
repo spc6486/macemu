@@ -156,19 +156,15 @@ struct MPixel {
             *p++=0x0a070084; *p++=0xb9000803; *p++=0xb9001004;
             *p++=0xb9000425;
         } else {
-            // Rotate bytes from D4 into D2, duplicating each pixel.
-            *p++=0xb9400803; *p++=0xb9401004;
-            for (unsigned half=0;half<2;half++) {
-                for (unsigned byte=0;byte<2;byte++) {
-                    *p++=0x13846084; // rol w4,#8
-                    if (half || byte) *p++=0x13836063;
-                    *p++=0x33001c83; // replace low byte
-                    *p++=0x13836063;
-                    *p++=0x33001c83;
-                }
-                *p++=half?0xb9000423:0xb9000023;
-            }
-            *p++=0xb9000803;
+            // D4 holds four big-endian pixels in guest register order.
+            // ZIP1 duplicates every byte. Extract the high lane first.
+            *p++=0xb9401004; // ldr w4,[x0,#16]
+            *p++=0x1e270080; // fmov s0,w4
+            *p++=0x0e003800; // zip1 v0.8b,v0.8b,v0.8b
+            *p++=0x0e0c3c03; // umov w3,v0.s[1]
+            *p++=0x0e043c04; // umov w4,v0.s[0]
+            *p++=0xb9000023; *p++=0xb9000424;
+            *p++=0xb9000804; // final D2
         }
         // DBRA updates only the low word of D1 and leaves flags alone.
         *p++=0xb9400403; *p++=0x51000463; *p++=0x79000803;

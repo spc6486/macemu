@@ -1666,7 +1666,8 @@ void m68k_do_execute (void)
 				frame=display->get_mac_frame_base();
 				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
 			}
-			if (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length,pixel_candidates)) {
+			unsigned laps=0;
+			while (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length,pixel_candidates)) {
 				unsigned count=texture?7:24;
 				if (verify) {
 					for (unsigned i=0;i<count;i++) {
@@ -1692,12 +1693,18 @@ void m68k_do_execute (void)
 				}
 				++pixel_loops;
 				block_ops+=count;
-				emulated_ticks+=count-1;
+				emulated_ticks+=count-(laps==0);
 #ifdef MACEMU_COUNT_GUEST
-				guest_executed+=count-1;
+				guest_executed+=count-(laps==0);
 #endif
-				goto block_done;
+				// Retire each DBRA before polling again. Each iteration
+				// checks the code and both new output spans independently.
+				if (++laps==8 || texture || r.delta || regs.spcflags || regs.t0 || regs.t1 ||
+					emulated_ticks>=65512 || pixels==a64leaf::Off) break;
+				row=file[9];
+				dst=file[10];
 			}
+			if (laps) goto block_done;
 		}
 	}
 	// Check the opcode class once before touching the block cache.
