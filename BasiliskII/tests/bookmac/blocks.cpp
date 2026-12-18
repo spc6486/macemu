@@ -122,6 +122,27 @@ int main() {
             assert(g[3]==a && g[13]==((a+b)-(((a+b)^c)&d))*b+1);
         }
     }
+    // D-form loads with a negative displacement. Exhaust both signed
+    // and unsigned interpretations and exercise the final bytes of RAM.
+    for (Word k: {34u,40u,42u}) {
+        Insn seq[]={{(k<<26)|0x64fffe},{0x38830001},{0x48000004}};
+        PBlock load;
+        for (int j=0;j<32;j++) load.ready(seq,3);
+        assert(load.n==3 && !load.stable_address);
+        for (Word i=0;i<65536;i++) {
+            g[4]=4100;
+            ram[4098]=i>>8; ram[4099]=i;
+            Word value=k==34?i>>8:k==40?i:Word(int16_t(i));
+            assert(load.run(100,g,lr,ram,0,sizeof ram,ok)==112 && ok);
+            assert(g[3]==value && g[4]==value+1);
+        }
+        for (Word addr: {4095u,4099u,4100u}) {
+            g[4]=addr+2;
+            load.run(100,g,lr,ram,0,sizeof ram,ok);
+            assert(ok==(k==34 && addr==4099));
+            if (!ok) assert(g[4]==addr+2);
+        }
+    }
     for (Word xo: {558u,686u}) {
         Insn seq[]={{0x7c642800|xo},{0x38830001},{0x48000004}};
         PBlock half;
@@ -262,6 +283,27 @@ int main() {
                 assert(ok && next==(take?(mode&2?Word(-8):100u):112u));
                 assert(count==(bo&4?c:c-1) && link==(mode&1?112u:999u));
             }
+        }
+    }
+    for (unsigned op: {0x3018u,0x301fu,0x3030u}) {
+        MBlock loop;
+        unsigned code[]={op,0x51c9,0xfffc,0};
+        if (op==0x3030) { code[1]=0x2002;code[2]=0x51c9;code[3]=0xfffa; }
+        for (int j=0;j<32;j++) loop.ready([&](unsigned i){return code[i];});
+        assert(loop.dbra && loop.count()==2);
+        for (Word i=0;i<65536;i++) {
+            f[0]=0xabcd0000; f[1]=1; f[2]=0xfffe; f[loop.base]=4098;
+            ram[4098]=i>>8; ram[4099]=i;
+            Word x=1,vc=3;
+            auto ptr=loop.operand(ram,0,sizeof ram,f);
+            assert(ptr==ram+4098);
+            assert(loop.run(f,ptr,nz,&x,&vc)==0);
+            assert(f[0]==(0xabcd0000u|i) && nz==Word(int16_t(i)) && x==1 && !vc);
+            assert(f[loop.base]==(op==0x3030?4098:4100));
+        }
+        for (Word addr: {4094u,4097u,4100u}) {
+            f[loop.base]=addr;
+            assert(!loop.operand(ram,0,sizeof ram,f));
         }
     }
     for (unsigned op: {0x1018u,0x101fu,0x1030u,0x2018u}) {

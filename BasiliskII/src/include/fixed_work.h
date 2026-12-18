@@ -11,14 +11,15 @@
 struct FixedWork {
     static constexpr unsigned rounds=2000000, warm=50000;
     static constexpr uint32_t input=0x13579bdf;
-    const bool rotate=getenv("MACEMU_BENCH_ROTATE")!=nullptr;
     const char *kind=getenv("MACEMU_BENCH_CASE");
     bool selected(const char *s) const { return kind && !strcmp(kind,s); }
+    const bool rotate=selected("rotate") || (!kind && getenv("MACEMU_BENCH_ROTATE")!=nullptr);
 #ifdef SHEEPSHAVER
     const bool store=selected("store"), long_fp=selected("longfp"), floating=long_fp || selected("float"), long_raster=selected("longraster"), raster=long_raster || selected("raster");
 #else
     const bool indexed=selected("indexed"), stream=selected("stream"), post=stream || selected("post");
 #endif
+    const bool word=selected("word");
     unsigned completed=0;
     uint32_t start_pc;
     unsigned long baseline=0;
@@ -60,6 +61,7 @@ struct FixedWork {
             if (floating) { ++ref; continue; }
 #else
             if (stream) { ref+=(i&255); continue; }
+            if (word) { ref+=input>>16; continue; }
             if (indexed || post) { ref+=input>>24; continue; }
 #endif
             if (rotate) {
@@ -68,7 +70,7 @@ struct FixedWork {
                 continue;
             }
 #ifdef SHEEPSHAVER
-            ref=((ref+input)^4u)*3u+1;
+            ref=((ref+(word?input>>16:input))^4u)*3u+1;
 #else
             ref=(ref+input)^4u;
 #endif

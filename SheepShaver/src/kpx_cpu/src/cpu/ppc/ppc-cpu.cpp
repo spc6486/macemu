@@ -663,6 +663,7 @@ void powerpc_cpu::execute(uint32 entry)
         const uint32 *program=bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         // Repeat the four unary operations, preserving a single FPSCR update.
         uint32 op=bench.long_fp ? (i==13?0x4bffffccu:i?floating[1+(i-1)%4]:floating[0]) : program[i];
+        if (!i && bench.word) op=0xa0640004; // lhz r3,4(r4)
         if (bench.long_raster) op=i==15?0x4bffffc4u:raster_loop[i%3];
         uint32 be=__builtin_bswap32(op);
 		memcpy(RAMBaseHost+65536+i*4,&be,4);
@@ -790,6 +791,7 @@ void powerpc_cpu::execute(uint32 entry)
 				if (bi->size>=4 && a64leaf::PBlock::raster_entry(op,next)) bi->probes|=2;
 				if ((op>>26==32 && (next>>26==32 || a64leaf::PBlock::rotate(next))) ||
 					a64leaf::PBlock::indexed(op) ||
+					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
 				if (op>>26==63) bi->probes|=8;
 			}

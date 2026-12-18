@@ -155,7 +155,7 @@ struct MBlock {
     }
     unsigned count() const { return n-unsigned(extended)-unsigned(dbra); }
     static bool indexed(unsigned op) {
-        return (op&0xf1f8)==0x1030 || (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
+        return (op&0xf1f8)==0x1030 || (op&0xf1f8)==0x3030 || (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
     }
     static bool math(unsigned op) {
         return (op&0xf1f8)==0xd080 || (op&0xf1f8)==0x9080;
@@ -171,12 +171,15 @@ struct MBlock {
         return addr;
     }
     static bool post(unsigned op) {
-        return (op&0xf1f8)==0x1018 || (op&0xf1f8)==0x2018;
+        return (op&0xf1f8)==0x1018 || (op&0xf1f8)==0x3018 || (op&0xf1f8)==0x2018;
     }
     const uint8_t *operand(const uint8_t *host,Word start,Word size,const Word *file) const {
         Word addr=address(file);
         if (words[0]>>12==1)
             return host && addr>=start && addr-start>=4096 && addr-start<size ? host+(addr-start) : nullptr;
+        if (words[0]>>12==3)
+            return host && !(addr&1) && addr>=start && addr-start>=4096 &&
+                   addr-start<size && size-(addr-start)>=2 ? host+(addr-start) : nullptr;
         return ram_word(host,start,size,addr);
     }
     static bool memory(unsigned op) {
@@ -203,9 +206,15 @@ struct MBlock {
                     w.reg(dest); // preserve the high 24 bits
                     *w.p++=0x33001de0|w.output(dest); // bfi Dn,w15,#0,#8
                     *w.p++=0x13001def; // sxtb w15,w15
+                } else if ((op>>12)==3) {
+                    *w.p++=0x7940002f; // ldrh w15,[x1]
+                    *w.p++=0x5ac005ef; // rev16 w15,w15
+                    w.reg(dest);
+                    *w.p++=0x33003de0|w.output(dest); // bfi Dn,w15,#0,#16
+                    *w.p++=0x13003def; // sxth w15,w15 for N/Z
                 } else w.read_be(15);
                 if (post(op)) {
-                    unsigned width=(op>>12)==2?4:src==7?2:1;
+                    unsigned width=(op>>12)==2?4:((op>>12)==3 || src==7)?2:1;
                     unsigned r=w.reg(8+src);
                     *w.p++=0x11000000|(width<<10)|(r<<5)|w.output(8+src);
                 }
@@ -504,12 +513,15 @@ struct PBlock {
         return false;
     }
     static bool indexed(Word op) { return op>>26==31 && ((op&2047)==174 || (op&2047)==46 || half_load(op)); }
-    static bool half_load(Word op) { return (op&2047)==558 || (op&2047)==686; }
+    static bool half_load(Word op) {
+        unsigned k=op>>26;
+        return k==40 || k==42 || (k==31 && ((op&2047)==558 || (op&2047)==686));
+    }
     static bool byte_load(Word op) { return indexed(op) && (op&2047)==174; }
     static bool rotate(Word op) {
         return !(op&1) && (op>>26==20 || op>>26==21);
     }
-    static bool load_op(Word op) { return op>>26==32 || indexed(op); }
+    static bool load_op(Word op) { return op>>26==32 || indexed(op) || op>>26==34 || half_load(op); }
     static Word operands(Word op) {
         Word mask=(Word(1)<<((op>>21)&31))|(Word(1)<<((op>>16)&31));
         if (op>>26==31) mask|=Word(1)<<((op>>11)&31);
@@ -564,13 +576,13 @@ struct PBlock {
                 *w.p++=0xf9400050;
                 *w.p++=(k==33?0xb86f6a00:0x386f6a00)|out;
                 if (k==33) *w.p++=0x5ac00800|(out<<5)|out;
-            } else if (indexed(op) && half_load(op)) {
+            } else if (half_load(op)) {
                 unsigned out=w.output(d);
                 *w.p++=0x79400020|out; // ldrh
                 *w.p++=0x5ac00400|(out<<5)|out; // rev16
-                if ((op&2047)==686) *w.p++=0x13003c00|(out<<5)|out; // sxth
+                if (k==42 || (k==31 && (op&2047)==686)) *w.p++=0x13003c00|(out<<5)|out; // sxth
             } else if (k==32 || (indexed(op) && !byte_load(op))) w.read_be(w.output(d),i);
-            else if (indexed(op)) *w.p++=0x39400020|w.output(d); // ldrb
+            else if (k==34 || byte_load(op)) *w.p++=0x39400020|w.output(d); // ldrb
             else if (rotate(op)) {
                 // PPC bit zero is the MSB. MB > ME wraps around both ends.
                 unsigned mb=(op>>6)&31, me=(op>>1)&31;
@@ -695,6 +707,7 @@ struct PBlock {
             Word op=ops[i]=di[i].opcode, k=op>>26, xo=op&2047;
             // Leave pixel writes to the interpreter.
             if (raster && store_size(op)) break;
+            if (guarded && (k==34 || k==40 || k==42)) break;
             // Consume only a direct self-edge or BDNZ to this prefix.
             if (raster && i+1==size && op!=(0x48000000u|((0u-4*i)&0x03fffffc)) &&
                 op!=(0x42000000u|((0u-4*i)&0xfffc))) break;
@@ -752,7 +765,7 @@ struct PBlock {
             unsigned a=(op>>16)&31;
             Word addr=(a?file[a]:0)+(indexed(op)?file[(op>>11)&31]:Word(int16_t(op)));
             data=ram_word(host,base,size,addr&~Word(3));
-            if (!data || (!byte_load(op) && (addr&(indexed(op) && half_load(op)?1:3)))) return pc;
+            if (!data || (op>>26!=34 && !byte_load(op) && (addr&(half_load(op)?1:3)))) return pc;
             if (loads>1) {
                 Word last=addr+4*(loads-1);
                 if (last<addr || !ram_word(host,base,size,last)) return pc;

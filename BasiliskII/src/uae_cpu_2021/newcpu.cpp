@@ -1576,9 +1576,9 @@ void m68k_do_execute (void)
     // Move one byte, add to D1, test, DBRA D3. Reset D3 on fallthrough.
     const uint16 indexed[]={0x1030,0x28fc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
     const uint16 post[]={0x1018,0xd280,0x4a81,0x51cb,0xfff8,0x76ff,0x60f2};
-    const uint16 *program=bench.indexed?indexed:bench.post?post:bench.rotate?pack:loop;
+    const uint16 *program=(bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
     for (unsigned i=0;i<(bench.post?7u:bench.rotate?6u:8u);i++)
-        WriteMacInt16(bench.start_pc+2*i,program[i]);
+        WriteMacInt16(bench.start_pc+2*i,bench.word && !i?0x3030:program[i]);
     regs.regs[0]=0;
     regs.regs[3]=0xffff;
     regs.regs[8]=RAMBaseMac+8192;
