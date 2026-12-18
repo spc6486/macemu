@@ -396,3 +396,36 @@ The separate stability-755 candidate had a guest illegal instruction on
 quit in one Duke run following a naturally repaired stale return. The
 causal link is unknown. Five instrumented repeats and a test injecting
 44 stale returns exited cleanly. Keep both branches out of production.
+
+### BookMac adaptive selection and long prefixes, 17 December 2026
+
+Through c1242d57. Experimental branch only. Adaptive now requires a timing
+margin, bypasses a repeated postincrement address and short TST/DBRA tails,
+and skips floating-point blocks of six guest instructions or fewer. The
+raster path remains isolated in transfers mode. For fixed-work builds use
+MACEMU_BENCH_CASE=longfp or longraster with fixed_work.sh. The first case
+checks arithmetic plus unary propagation and FPRF. The second performs
+five guarded lookups per iteration.
+
+Median thread CPU milliseconds for two million rounds on BookMac, five
+measurements per mode following verification, rounded to 0.1 ms.
+
+| Work | Interpreter | Native |
+| --- | ---: | ---: |
+| Long FP before forwarding | 97.6 | 119.5 |
+| Long FP with D0 forwarding | 97.6 | 67.5 |
+| Long raster | 124.3 | 97.8 |
+
+Adaptive 68K medians over three runs were 79.4 ms indexed and 81.5 ms
+streaming versus 126.4 and 115.6 ms interpreted. The rewound byte case
+still took 171.2 versus 114.7 ms despite zero native operations. Dispatch
+itself costs time. Further work should avoid probing rejected sites so
+often. These results do not measure application speedups or energy savings.
+
+In Duke, the 180 s SheepShaver verifier recorded 583,721,109 block
+instructions without a mismatch. Separate 170 s runs completed for
+SheepShaver transfers in Doom II and both adaptive emulators in Duke.
+Adaptive paused 65 times on SheepShaver and three on Basilisk II. These
+were isolated guest copies with a 1 GHz ceiling and thermal limits.
+The JIT runs predate the separate stability-755 timer retry and must not
+be treated as qualification for a combined build.
