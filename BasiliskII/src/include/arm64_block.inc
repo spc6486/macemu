@@ -127,6 +127,10 @@ struct MBlock {
     bool extended=false, arithmetic=false;
     static bool cmp(unsigned op) { return (op&0xf1f8)==0xb080; }
     bool comparison=false, dbra=false;
+    // The high half of X0 carries the final W3 value. Only a successor
+    // starting with the matching GPR load can use the alternate entry.
+    struct Carry { unsigned guest=32; Word value=0; };
+    unsigned owner=32, alternate=0;
     static bool rotate(unsigned op) { return (op&0xfff8)==0xe198; }
     // ROL.L #8,Dn followed by MOVE.B Dm,Dn discards the rotated byte
     // and defines all flags except X. Stop before the first unrelated op.
@@ -292,6 +296,17 @@ struct MBlock {
         // CMP uses subtraction flags. ARM C means no borrow.
         static constexpr unsigned cond[]={0,0,8,9,2,3,1,0,7,6,5,4,10,11,12,13};
         w.finish(2*n,Word(int8_t(b)),cond[(b>>8)&15],comparison);
+        if (w.used && multi_enabled()) {
+            owner=w.owners[0];
+            w.p[-1]=0xaa038000; // orr x0,x0,x3,lsl #32
+            *w.p++=ret;
+            if (w.reload[0]==start+1) {
+                alternate=unsigned(w.p-start);
+                *w.p++=landing;
+                Word back=Word(start+2-w.p);
+                *w.p++=0x14000000|(back&0x03ffffff);
+            }
+        }
         return page.seal(w.p);
     }
     // Recheck the exact guest bytes, including branch displacement. Never
@@ -305,6 +320,7 @@ struct MBlock {
             return !page.failed;
         }
         if (++hits<32 || page.failed) return false;
+        owner=32; alternate=0;
         hits=0; base=-1; extended=arithmetic=comparison=dbra=false;
         if (rotate(read(0))) {
             for (unsigned i=0;i+1<limit;i+=2) {
@@ -370,9 +386,14 @@ struct MBlock {
         }
         return false;
     }
-    Word run(Word *file,const void *data,Word &nz, Word *extend=nullptr, Word *flags=nullptr) {
+    Word run(Word *file,const void *data,Word &nz, Word *extend=nullptr, Word *flags=nullptr,
+             Carry *carry=nullptr) {
         Word result[3]={};
-        Word delta=reinterpret_cast<Word(*)(Word*,const void*,Word*)>(page.code)(file,data,result);
+        unsigned skip=carry && carry->guest==owner ? alternate : 0;
+        auto fn=reinterpret_cast<uint64_t(*)(Word*,const void*,Word*,Word)>(page.code+skip);
+        uint64_t out=fn(file,data,result,skip?carry->value:0);
+        if (carry) { carry->guest=owner; carry->value=Word(out>>32); }
+        Word delta=Word(out);
         nz=result[0];
         // Return 68K V:C in bits 1:0. CMP leaves X alone.
         if (flags) *flags=comparison ? (((result[2]>>27)&2)|(((result[2]>>29)&1)^1)) : 0;
@@ -466,6 +487,8 @@ struct FBlock {
 // Group adjacent LWZs only while their common base is unchanged.
 struct PBlock {
     Word modified=0, inputs=0, body_words=0;
+    uint8_t retained[12]={}, reload_at[12]={};
+    unsigned retained_count=0;
     Cost cost;
     static constexpr unsigned limit=16;
     Word ops[limit+1]={};
@@ -674,6 +697,11 @@ struct PBlock {
         modified=w.dirty;
         inputs=loads?((a?Word(1)<<a:0)|(indexed(ops[0])?Word(1)<<b:0)):0;
         body_words=guarded?0:Word(w.p-start-1);
+        retained_count=raster || body_words>100 ? 0 : w.used;
+        for (unsigned i=0;i<retained_count;i++) {
+            retained[i]=w.owners[i];
+            reload_at[i]=w.reload[i]?unsigned(w.reload[i]-start):0;
+        }
         if (guarded) w.constant(0,1);
         *w.p++=ret;
         chain=nullptr;
@@ -843,6 +871,7 @@ struct PPair {
     Page page;
     uint64_t first=0,second=0;
     static constexpr unsigned laps=8;
+    unsigned saved[2*laps+1]={};
     static bool edge(const PBlock &b,Word from,Word to) {
         if (!b.n || !b.branch || b.guarded || b.store_width || b.conditional ||
             !b.body_words || b.page.failed || !b.matched) return false;
@@ -868,8 +897,17 @@ struct PPair {
             *p++=0x88dffe10; // ldar w16,[x16]
             stops[i]=p++;
             *p++=(i&1)?0xf9400841:0xf9400441; // ldr x1,[x2,#16 or #8]
-            memcpy(p,part.page.code+1,part.body_words*sizeof(Word));
-            p+=part.body_words;
+            // Both bodies flush dirty state before the interrupt poll.
+            // Only non-recycling allocations preserve register identity.
+            const auto &prev=(i&1)?a:b;
+            saved[i+1]=saved[i];
+            for (unsigned j=1;j<=part.body_words;j++) {
+                bool skip=false;
+                if (i) for (unsigned r=0;r<part.retained_count && r<prev.retained_count;r++)
+                    if (part.reload_at[r]==j && part.retained[r]==prev.retained[r]) skip=true;
+                if (skip) ++saved[i+1];
+                else *p++=part.page.code[j];
+            }
         }
         *p++=mov16(15,2*laps);
         for (auto stop:stops) *stop=0x35000010|(Word(p-stop)<<5);

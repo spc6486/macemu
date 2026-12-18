@@ -5,6 +5,7 @@
 #include <cstdio>
 using namespace a64leaf;
 int main() {
+    setenv("MACEMU_MULTI_BLOCK","1",1);
     std::mt19937 rand(755);
     for (unsigned op=0;op<65536;op++)
         assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||
@@ -31,7 +32,17 @@ int main() {
         MBlock cmp, tst;
         unsigned test[]={0x4a80,0x60fc|(cc<<8)};
         for (int j=0;j<32;j++) tst.ready([&](unsigned k){return test[k];});
-        assert(tst.n==2);
+        assert(tst.n==2 && tst.alternate);
+        MBlock::Carry carried;
+        f[0]=42;
+        tst.run(f,nullptr,nz,nullptr,nullptr,&carried);
+        assert(carried.guest==0 && carried.value==42);
+        f[0]=1; // poison the load that should be skipped
+        tst.run(f,nullptr,nz,nullptr,nullptr,&carried);
+        assert(nz==42);
+        carried.guest=1;
+        tst.run(f,nullptr,nz,nullptr,nullptr,&carried);
+        assert(nz==1);
         unsigned code[10]={0xb081,0x60fc|(cc<<8)};
         for (int i=0;i<32;i++) cmp.ready([&](unsigned j){return code[j];});
         assert(cmp.n==2 && cmp.comparison);
@@ -75,6 +86,7 @@ int main() {
         PPair pair;
         assert(!pair.ready(a,b,100,120)); // incorrect edge
         assert(pair.ready(a,b,100,116));
+        assert(pair.saved[2*PPair::laps]>0 && !pair.saved[1]);
         Word flags=1, regs[32]={};
         assert(pair.run(regs,&flags,nullptr,nullptr)==0);
         flags=0;

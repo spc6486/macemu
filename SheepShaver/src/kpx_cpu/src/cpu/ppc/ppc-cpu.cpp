@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long paired_blocks, trace_extensions, branch_fast;
+unsigned long paired_blocks, trace_extensions, branch_fast, forwarded;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -1196,6 +1196,7 @@ void powerpc_cpu::execute(uint32 entry)
 										unsigned a=(edges+1)/2, b=edges/2;
 										if (edges&1) pc()=dest->pc;
 										paired_blocks+=edges;
+										forwarded+=pair.saved[edges];
 										block_ops+=a*source->n+b*next.n;
 										block_loads+=a*source->loads+b*next.loads;
 										linked_blocks+=b;

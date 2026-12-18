@@ -57,7 +57,7 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
-unsigned long trace_extensions, branch_fast;
+unsigned long trace_extensions, branch_fast, forwarded;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1677,7 +1677,8 @@ void m68k_do_execute (void)
 				}
 				uint32 x=GET_XFLG(), vc;
 				uint64_t t0=sample?a64leaf::Cost::now():0;
-				uint32 target=pc+b.run(file,data,nz,&x,&vc);
+				a64leaf::MBlock::Carry carry;
+				uint32 target=pc+b.run(file,data,nz,&x,&vc,&carry);
 				block_ops+=b.count();
 				branch_fast+=b.n==2 && (b.words[0]&0xfff8)==0x4a80 && (b.words[1]&0xfe00)!=0x6600;
 				dbra_ops+=b.dbra;
@@ -1716,7 +1717,7 @@ void m68k_do_execute (void)
 							data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,file);
 							if (!data) break;
 						}
-						target=pc+b.run(file,data,nz,&x,&vc);
+						target=pc+b.run(file,data,nz,&x,&vc,&carry);
 						emulated_ticks+=b.count();
 						chained_ops+=b.count();
 						block_ops+=b.count();
@@ -1756,7 +1757,8 @@ void m68k_do_execute (void)
 						regs.fault_pc=target;
 						if (checking) memcpy(shadow,regs.regs,sizeof(shadow));
 						x=GET_XFLG();
-						uint32 exit_pc=target+next.run(file,operand,nz,&x,&vc);
+						forwarded+=next.alternate && carry.guest==next.owner;
+						uint32 exit_pc=target+next.run(file,operand,nz,&x,&vc,&carry);
 						if (checking) {
 							for (unsigned i=0;i<next.n;i++) {
 								unsigned raw=cft_map(next.words[i]);
