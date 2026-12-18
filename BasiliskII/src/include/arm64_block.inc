@@ -94,8 +94,15 @@ struct Cost {
 // Negative hints only. A hit always runs the interpreter, so code
 // replacement cannot reuse old instructions or RAM mappings.
 struct LoopFilter {
-    Word site=0, address=0, tail=0;
-    unsigned remaining=0;
+    // Require consecutive visits to a candidate before paying for lookup.
+    // The hint can only select fallback. Native code still validates memory.
+    Word recent=1; // valid 68K instruction addresses are even
+    bool revisit(Word pc) {
+        Word last=recent;
+        recent=pc;
+        return last==pc;
+    }
+    Word site=0, address=0;
     bool seen=false;
     bool repeated(Word pc,Word addr) {
         if (seen && site==pc && address==addr) return true;
@@ -103,12 +110,6 @@ struct LoopFilter {
         site=pc;
         address=addr;
         return false;
-    }
-    void reject_tail(Word pc) { tail=pc; remaining=255; }
-    bool skip_tail(Word pc) {
-        if (!remaining || pc!=tail) return false;
-        --remaining;
-        return true;
     }
 };
 struct MBlock {
@@ -154,12 +155,6 @@ struct MBlock {
         return page.seal(w.p);
     }
     unsigned count() const { return n-unsigned(extended)-unsigned(dbra); }
-    static bool short_exit(unsigned op,unsigned next) {
-        // In adaptive mode leave two-instruction tests in the interpreter.
-        // A hint here never executes cached code or a speculative data read.
-        return (cmp(op) || (op&0xff38)==0x4a00) &&
-               (next>>12)==6 && (next&255) && !(next&1);
-    }
     static bool entry(unsigned op) {
         if ((op>>12)-1u<3u) {
             unsigned ea=op&0x1f8;
@@ -499,6 +494,12 @@ struct PBlock {
         if (op>>26!=31 || (op&0xf800)) return false;
         unsigned xo=op&2047;
         return xo==208 || xo==1908 || xo==1844;
+    }
+    static bool direct_loop(Word end,unsigned size) {
+        if (size<4 || size>17) return false;
+        Word delta=0u-4*(size-1);
+        return end==(0x48000000u|(delta&0x03fffffc)) ||
+               end==(0x42000000u|(delta&0xfffc));
     }
     static bool arithmetic_entry(Word op) {
         return rotate(op) || (op>>26==31 && ((op&2047)==532 || (op&2047)==470));

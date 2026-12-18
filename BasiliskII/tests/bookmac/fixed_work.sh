@@ -19,7 +19,12 @@ export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 export HOME=$tmp XDG_CONFIG_HOME=$tmp/.config MACEMU_BENCH_EMPTY=1 SDL_AUDIODRIVER=dummy
 mkdir -p "$XDG_CONFIG_HOME"
 printf 'rom %s\nramsize 67108864\nnocdrom true\nfloppy /dev/null\n' "$rom" >"$tmp/prefs"
-for mode in verify 0 1 1 0 0 1 1 0 0 1; do
+test_mode=${MACEMU_BENCH_MODE:-1}
+case "$test_mode" in
+    1|adaptive) ;;
+    *) echo "Select 1 or adaptive" >&2; exit 2 ;;
+esac
+for mode in verify 0 "$test_mode" "$test_mode" 0 0 "$test_mode" "$test_mode" 0 0 "$test_mode"; do
     echo "$bin $mode"
     selected=$mode
     if [[ ${MACEMU_BENCH_CASE:-} == *raster && $mode == 1 ]]; then selected=transfers; fi

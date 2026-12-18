@@ -1641,9 +1641,11 @@ void m68k_do_execute (void)
 		static thread_local a64leaf::LoopFilter filter;
 		const unsigned op = cft_map(opcode);
 		if (mode==a64leaf::Adaptive) {
-			if (a64leaf::MBlock::post(op) && filter.repeated(pc,regs.regs[8+(op&7)]))
+			// CMP and TST are normally loop tails. Packed rotations alternate PCs.
+			if ((op>>8)==0x4a || a64leaf::MBlock::cmp(op) ||
+				(!a64leaf::MBlock::rotate(op) && !filter.revisit(pc)))
 				goto interpret_one;
-			if ((op&0xfff8)==0x4a80 && filter.skip_tail(pc))
+			if (a64leaf::MBlock::post(op) && filter.repeated(pc,regs.regs[8+(op&7)]))
 				goto interpret_one;
 		}
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
@@ -1654,12 +1656,6 @@ void m68k_do_execute (void)
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
-			if (mode==a64leaf::Adaptive && a64leaf::MBlock::short_exit(op,fetch(1)))
-				goto interpret_one;
-			if (mode==a64leaf::Adaptive && (op&0xfff8)==0x4a80 && (fetch(1)&0xfff8)==0x51c8) {
-				filter.reject_tail(pc);
-				goto interpret_one;
-			}
 			if ((mode!=a64leaf::Adaptive || b.cost.allowed()) &&
 				b.ready(fetch,CPUType>=2) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
@@ -1753,13 +1749,7 @@ block_done:
             if (regs.regs[8]!=RAMBaseMac+131072+bench.completed+1) _Exit(6);
         } else if (bench.post) {
             if (regs.regs[8]!=RAMBaseMac+8193) _Exit(6);
-            regs.regs[8]=RAMBaseMac+8192+(bench.displaced?4:0);
-    if (bench.stream) {
-        if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
-        regs.regs[8]=RAMBaseMac+131072;
-        for (unsigned i=0;i<bench.warm+bench.rounds;i++)
-            WriteMacInt8(regs.regs[8]+i,uint8(i));
-    }
+            regs.regs[8]=RAMBaseMac+8192;
         }
 		bench.step(m68k_getpc(),regs.regs[1],block_ops,block_errors);
     }

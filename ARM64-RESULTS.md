@@ -451,3 +451,90 @@ The rejected byte workload used zero native operations and took about
 interpretation. The other measurements show no comparable improvement.
 These numbers only measure the targeted 68K change. The independent
 SheepShaver interrupt fix lives on stability-755.
+
+### BookMac ARM64 coverage and loop selection, 18 December 2026
+
+All JIT tests used the experimental branch. The timing and interrupt
+fixes were brought into it independently. Production remains on the
+interpreter. Measurements used a 1 GHz ceiling and cooldowns. The
+application controls used the same experimental executable with
+translation disabled, so they do not measure the cost of compiling
+translation support into the executable.
+
+New 68K paths include MOVE.W postincrement, byte/word/long signed d16
+loads and brief scaled indexes for 68020 and later. PPC adds immediate
+LBZ/LHZ/LHA and non-recording NEG/EXTSB/EXTSH. The verifier compared
+register and memory effects with the interpreter. Across the four
+32-second game windows for the expanded instruction set it checked
+313,973,263 translated instructions without reporting a mismatch.
+The verifier runs more paths than adaptive mode. The final policy
+restricts PPC to direct self-loops, skips 68K CMP/TST entries and
+avoids repeated probes except for likely loops and packed rotations.
+
+Each diskless case used 50,000 warmup rounds followed by two million
+timed iterations. Median thread CPU ms over five runs per mode, alternating
+order. Every checksum matched and each adaptive case used native code.
+
+| Emulator and case | Interpreter | Adaptive |
+| --- | ---: | ---: |
+| Basilisk II indexed byte | 222.62 | 152.77 |
+| Basilisk II indexed word | 224.46 | 153.68 |
+| Basilisk II scaled word | 224.63 | 153.88 |
+| Basilisk II displaced word | 208.11 | 148.80 |
+| Basilisk II streaming byte | 210.90 | 154.40 |
+| Basilisk II integer loop | 327.17 | 164.43 |
+| Basilisk II rotate | 260.36 | 129.67 |
+| SheepShaver immediate word | 124.28 | 20.76 |
+| SheepShaver integer loop | 116.93 | 22.07 |
+| SheepShaver unary | 118.26 | 13.86 |
+| SheepShaver counted store | 134.86 | 55.75 |
+| SheepShaver long FP | 248.56 | 224.64 |
+
+The first narrow policy rejected alternating rotate addresses, taking
+274.31 ms with zero native instructions. Allowing packed rotations
+restored the gain. PPC single-lap samples repeatedly suspended chains
+that amortize dispatch across 32 laps. Retaining shadow comparisons
+but excluding these samples from cost decisions cut the median immediate
+word case from 60.77 to 20.76 ms.
+
+The following paired 32-second intervals include the Doom II attract
+sequence and Duke 3D Demo 1. Captured frames confirmed motion. The
+numbers are SDL presentations per second and mean whole-device watts.
+They include capture overhead and different starting phases. Presentation
+rate alone cannot establish application throughput.
+
+| Workload | Off / adaptive presentations/s | Off / adaptive W |
+| --- | ---: | ---: |
+| Basilisk II Doom II | 29.95 / 31.26 | invalid / 8.72 |
+| Basilisk II Duke 3D | 24.83 / 22.58 | 8.77 / 8.80 |
+| SheepShaver Doom II | 32.39 / 31.61 | 8.77 / 8.75 |
+| SheepShaver Duke 3D | 35.23 / 34.11 | 8.85 / 8.88 |
+
+The Basilisk II Doom control rerun gave 30.64/s and 8.46 W. The Duke
+adaptive run had two recovered stalls, with pending interrupts, no
+presentations, and callbacks continuing. Guest ticks averaged 57.88/s
+and the timer retried 23 times. A repeat gave 24.05 presentations/s,
+60.09 ticks/s and no retries. Inspect the entire underrun trace and
+the recovery log because the counter resets on recovery.
+
+Finder and Home Control were tested in the foreground for 20 seconds
+each. Basilisk II process CPU changed from 7.59 to 7.44% and 9.34 to
+9.49%. SheepShaver changed from 16.13 to 15.09% and 13.59 to 14.04%.
+These are mostly idle windows. No repeatable application energy saving
+was established. No chained instructions were observed in the final
+game windows. Adaptive SheepShaver executed no translated operations
+there, so any differences in those samples cannot be attributed to
+native guest instructions. Earlier broader modes did translate code
+but also failed to show a consistent game benefit.
+
+Keep translation opt-in. The next useful experiment would measure guest
+work in larger multi-block loops with precise interrupt exits and code
+invalidation. The data do not support enabling more short prefixes by
+default or deploying this branch.
+
+A further 55-second Duke pair on Basilisk II produced 24.96/s and
+8.63 W with translation off versus 24.16/s and 8.73 W with adaptive
+translation. Both maintained 60.1 ticks/s. All 275 trace samples per
+run showed zero underruns, with no timer retry or audio recovery message.
+The two earlier interruptions remain unexplained. Short recovered audio
+underruns also occurred elsewhere during the longer test sequence.

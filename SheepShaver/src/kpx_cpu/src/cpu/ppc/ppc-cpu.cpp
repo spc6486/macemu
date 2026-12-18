@@ -796,6 +796,11 @@ void powerpc_cpu::execute(uint32 entry)
 					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
 				if (op>>26==63) bi->probes|=8;
+				// Adaptive execution needs enough repeated work to amortize
+				// dispatch. Decide once per decoded block, never per opcode.
+				if ((bi->probes&12) &&
+					a64leaf::PBlock::direct_loop(bi->di[bi->size-1].opcode,bi->size))
+					bi->probes|=16;
 			}
 #endif
 			my_block_cache.add_to_cl_list(bi);
@@ -869,7 +874,7 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 						}
 					}
-				} else if ((bi->probes&8) && mode!=a64leaf::Off && mode!=a64leaf::Transfers && !is_logging()) {
+				} else if ((bi->probes&8) && (mode!=a64leaf::Adaptive || (bi->probes&16)) && mode!=a64leaf::Off && mode!=a64leaf::Transfers && !is_logging()) {
 					static_assert(sizeof(regs().fpr)==256,"PowerPC FPR layout");
 					static thread_local a64leaf::FBlock floating[64];
 					auto &fp=floating[(pc()>>2)&63];
@@ -932,7 +937,8 @@ void powerpc_cpu::execute(uint32 entry)
 							}
 						}
 					}
-				} else if ((raster || (mode!=a64leaf::Transfers && (bi->probes&4))) &&
+				} else if ((raster || (mode!=a64leaf::Transfers && (bi->probes&4) &&
+					(mode!=a64leaf::Adaptive || (bi->probes&16)))) &&
 					mode!=a64leaf::Off && !is_logging()) {
 					// Keep raster prefixes out of the legacy cache so verifier and
 					// isolated runs see the same raster collisions.
@@ -966,7 +972,12 @@ void powerpc_cpu::execute(uint32 entry)
 									bi->di[i].execute(this,bi->di[i].opcode);
 								if (sample) {
 									++adaptive_trials;
-									adaptive_pauses+=block.cost.record(t1-t0,a64leaf::Cost::now()-t1);
+									// The shadow sample measures one lap. Do not charge its
+									// full dispatch cost to each lap of a chained self-loop.
+									// Continue checking register, store and flag parity.
+									if (!(block.chain && block.branch && next==bi->pc &&
+										(block.stable_address || (block.counted_store && count>31))))
+										adaptive_pauses+=block.cost.record(t1-t0,a64leaf::Cost::now()-t1);
 								}
 								if ((block.writes_carry && carry!=uint32(xer().get_ca())) ||
 									pc()!=next || count!=ctr() || link!=lr() || memcmp(shadow,regs().gpr,sizeof(shadow)) ||

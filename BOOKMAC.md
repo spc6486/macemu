@@ -201,7 +201,13 @@ installed emulator or production monitoring profiles.
   thread. Confirm that operations and loads advance during gameplay.
 * MACEMU_ARM64_LEAF=adaptive times a matched native and interpreter
   execution every 1,024 eligible calls. The interpreter commits that sample.
-  If at least 12 of 16 timed pairs cost over 12.5% more in native code,
+  The 68K dispatcher skips CMP/TST entries and checks for repeated
+  candidate addresses, except for packed rotations that can alternate PCs.
+  PPC requires a direct self-branch or BDNZ to the block start. Chained
+  integer loops still run shadow checks but ignore single-lap cost samples
+  when the branch repeats and the address is stable or the counted store
+  has enough iterations left. For other eligible blocks, if at least 12
+  of 16 timed pairs fail to save approximately 12.5% in native code,
   bypass the translation for 65,536 hits and then reconsider it. This
   measures block execution, excluding translation and most lookup cost.
   Inspect adaptive_trials and adaptive_pauses. Mismatches disable the
@@ -359,6 +365,12 @@ setting. Confirm that a serviced request is not redelivered. Include
 guest resets, shutdown, audio and serial activity in longer testing
 before considering this change for a default build.
 
+For diskless fixed-work builds, MACEMU_BENCH_CASE=word selects an
+indexed MOVE.W on Basilisk II or an immediate LHZ on SheepShaver. Use
+scaled or displaced for the 68020 brief index and signed d16 forms.
+Use unary for a PPC NEG, EXTSB and multiplication loop. The rotate case
+can now be selected directly by name. The test runner uses native mode
+by default. Set MACEMU_BENCH_MODE=adaptive for adaptive measurements.
 For the dedicated diskless fixed-work builds, set MACEMU_BENCH_CASE=stream
 on Basilisk II for a sequential postincrement scan, or use post for the
 per-byte rewind control. On SheepShaver, MACEMU_BENCH_CASE=raster tests
