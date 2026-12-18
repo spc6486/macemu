@@ -79,6 +79,19 @@ int main() {
         TimerExit();
         assert(!timer_thread_active && fired==before+1);
     }
+    TimerInit();
+    unsigned start=fired.load();
+    arm(0);
+    // Deliberately ignore delivery until the worker has raised it again.
+    for (int n=0;n<1000 && fired<start+2;n++) usleep(1000);
+    assert(fired>=start+2);
+    TimerReset();
+    unsigned stopped=fired.load();
+    usleep(120000);
+    assert(fired==stopped);
+    TimerExit();
+    assert(timer_irq_retries>=1);
+    puts("PASS lost timer notification retried and reset stops retries");
     puts("PASS postpone, reset, timed expiry and shutdown with armed deadline");
 #else
 #error This regression requires the POSIX timer implementation
