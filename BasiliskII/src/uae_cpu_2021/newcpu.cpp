@@ -1635,6 +1635,14 @@ void m68k_do_execute (void)
 	// Duke's inner loop even when it did not find a native operation.
 	if (a64leaf::MBlock::post(cft_map(opcode)) || a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
+		static thread_local a64leaf::LoopFilter filter;
+		const unsigned op = cft_map(opcode);
+		if (mode==a64leaf::Adaptive) {
+			if (a64leaf::MBlock::post(op) && filter.repeated(pc,regs.regs[8+(op&7)]))
+				goto interpret_one;
+			if ((op&0xfff8)==0x4a80 && filter.skip_tail(pc))
+				goto interpret_one;
+		}
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && mode != a64leaf::Transfers && !regs.spcflags && !regs.t1 && !regs.t0 &&
 			emulated_ticks < 65526 && a64leaf::MBlock::accepts(cft_map(opcode)) &&
@@ -1643,11 +1651,12 @@ void m68k_do_execute (void)
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
-			if ((mode!=a64leaf::Adaptive || (b.cost.allowed() &&
-                // Do not start a two-instruction tail inside a rejected loop.
-                !((cft_map(opcode)&0xfff8)==0x4a80 && (fetch(1)&0xfff8)==0x51c8) &&
-                (!b.post(cft_map(opcode)) || b.cost.advancing(regs.regs[8+(cft_map(opcode)&7)])))) &&
-                b.ready(fetch) && (b.base<0 ||
+			if (mode==a64leaf::Adaptive && (op&0xfff8)==0x4a80 && (fetch(1)&0xfff8)==0x51c8) {
+				filter.reject_tail(pc);
+				goto interpret_one;
+			}
+			if ((mode!=a64leaf::Adaptive || b.cost.allowed()) &&
+				b.ready(fetch) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
 				bool sample=mode==a64leaf::Adaptive && b.cost.trial();
@@ -1728,6 +1737,7 @@ void m68k_do_execute (void)
 			}
 		}
 	}
+interpret_one:
 #endif
 #endif
 	(*cpufunctbl[opcode])(opcode);

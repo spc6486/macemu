@@ -320,7 +320,13 @@ int main() {
     }
     {
         Cost probe;
-        assert(probe.advancing(0) && !probe.advancing(0) && probe.advancing(1));
+        LoopFilter filter;
+        assert(!filter.repeated(0,0) && filter.repeated(0,0));
+        assert(!filter.repeated(2,0) && !filter.repeated(2,1));
+        assert(!filter.skip_tail(0));
+        filter.reject_tail(8);
+        for (int i=0;i<255;i++) assert(!filter.skip_tail(10) && filter.skip_tail(8));
+        assert(!filter.skip_tail(8));
         assert(!Cost::fp_candidate(6) && Cost::fp_candidate(7));
         for(unsigned i=0;i<16;i++) probe.record(99,100);
         assert(!probe.allowed());

@@ -70,16 +70,6 @@ struct Writer {
 // a finite interval and retrain after replacement or a changed workload.
 struct Cost {
     unsigned calls=0, pairs=0, slow=0, skip=0;
-    Word last=0;
-    bool seen=false;
-    // Rewound MOVE (An)+ has no opportunity to amortize dispatch.
-    // Resume immediately when the stream starts moving.
-    bool advancing(Word address) {
-        bool moved=!seen || address!=last;
-        seen=true;
-        last=address;
-        return moved;
-    }
     static bool fp_candidate(unsigned size) { return size>6; }
     bool allowed() {
         if (!skip) return true;
@@ -99,6 +89,26 @@ struct Cost {
         if (slow>=12) skip=65536;
         slow=pairs=0;
         return skip!=0;
+    }
+};
+// Negative hints only. A hit always runs the interpreter, so code
+// replacement cannot reuse old instructions or RAM mappings.
+struct LoopFilter {
+    Word site=0, address=0, tail=0;
+    unsigned remaining=0;
+    bool seen=false;
+    bool repeated(Word pc,Word addr) {
+        if (seen && site==pc && address==addr) return true;
+        seen=true;
+        site=pc;
+        address=addr;
+        return false;
+    }
+    void reject_tail(Word pc) { tail=pc; remaining=255; }
+    bool skip_tail(Word pc) {
+        if (!remaining || pc!=tail) return false;
+        --remaining;
+        return true;
     }
 };
 struct MBlock {
