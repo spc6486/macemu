@@ -112,6 +112,20 @@ struct LoopFilter {
         return false;
     }
 };
+// Keep the matched control independent of the multi-block switch.
+// Both paths classify the same loops. Only the enabled path translates.
+enum class PixelMode { Off, Control, Textures, All };
+inline PixelMode pixel_mode() {
+    static const PixelMode on=[] {
+        const char *s=getenv("MACEMU_PIXEL_LOOPS");
+        if (s && !strcmp(s,"control")) return PixelMode::Control;
+        if (s && !strcmp(s,"1")) return PixelMode::Textures;
+        if (s && !strcmp(s,"all")) return PixelMode::All;
+        return PixelMode::Off;
+    }();
+    return on;
+}
+
 // Two DBRA rendering kernels. Match the full instruction stream at
 // every entry. Complete one iteration at a time to retain interrupt exits.
 struct MPixel {
@@ -163,10 +177,12 @@ struct MPixel {
     }
     struct Result { Word data[2], nz, x, delta; };
     bool run(bool texture,Word *f,const uint8_t *ram,Word base,Word size,Word pc,Result &r,
-             Word frame=0,Word length=0) {
+             Word frame,Word length,unsigned long &candidates) {
         unsigned bytes=texture?20:50;
         if (!ram || size<4096+bytes || pc-base>size-bytes ||
             !matches(ram+(pc-base),texture)) return false;
+        ++candidates;
+        if (pixel_mode()!=PixelMode::All && !(texture && pixel_mode()==PixelMode::Textures)) return false;
         auto valid=[&](Word addr,unsigned width) {
             return addr-base>=4096 && addr-base<=size-width && addr>=base &&
                    addr<=~Word(0)-(width-1);

@@ -676,3 +676,62 @@ contained audio in both games. An invalid final PPC Duke power reading
 was repeated after Wi-Fi recovered. The table uses the valid repeat.
 No window ended with an active throttle flag. These short runs do
 not establish endurance or behavior at the normal 2.4 GHz ceiling.
+
+### Conditional rendering on BookMac, 18 December 2026
+
+A sampling build identified short backward branches. The timed builds
+omitted the sampler. All runs used an ondemand governor capped at 1 GHz,
+no connected VNC viewer, disposable System 7.5.5 startup images and
+a read-only game disk. Checkpoints during each demo confirmed gameplay.
+Exclude runs that showed a startup warning, desktop, or incorrect game.
+The first profiling launch lacked a helper and was discarded. Several
+disposable sessions required forced cleanup after UI automation failed.
+The 32-second second-stage Basilisk II Duke run reached gameplay but
+failed the Finder check after measurement.
+
+Each column below is a 32-second sample of host presentations per
+second. These include partial screen updates and can differ from guest
+frame rates.
+
+| Demo | Previous JIT | Add 68K | Add PPC | Texture selection |
+| --- | ---: | ---: | ---: | ---: |
+| Basilisk II Doom II | 29.48 | 23.30 | 22.90 | 28.05 |
+| Basilisk II Duke 3D | 22.71 | 22.24 | 22.61 | 23.14 |
+| SheepShaver Doom II | 29.45 | 29.98 | 29.70 | 30.99 |
+| SheepShaver Duke 3D | 29.26 | 27.02 | 28.64 | 28.70 |
+
+The initial 68K RAM-only guard missed Doom's direct display writes.
+Checking the live display span enabled the loop. In the verification
+builds, 6,448,419 68K doubled rows, 11,468,069 68K texture iterations,
+4,455,144 PPC word-store iterations and 19,660,699 PPC texture
+iterations matched interpreter state. The PPC word loop appeared
+during Doom II. Its precise role in the guest remains unconfirmed.
+
+The next pass compared identical binaries counting the same recognized
+entries over 40 seconds. Each pair shows control then all loops enabled.
+The final mode names are control and all. Each value is a single run.
+
+| Demo | Matched entries, millions | Presents/s | System watts |
+| --- | ---: | ---: | ---: |
+| Basilisk II Doom II | 5.86 / 8.63 | 26.26 / 21.24 | 8.656 / 8.558 |
+| Basilisk II Duke 3D | 14.29 / 15.68 | 20.24 / 21.94 | 8.469 / 8.745 |
+| SheepShaver Doom II | 6.22 / 6.21 | 26.19 / 26.49 | 8.662 / 8.687 |
+| SheepShaver Duke 3D | 33.43 / 36.44 | 27.39 / 28.86 | 8.531 / 8.669 |
+
+The 68K row path increased updated pixels from 3.75 to 4.25 million/s
+but reduced presentation frequency by 19%. Keep that path behind all.
+The PPC word loop had little effect on throughput. The texture selection
+retains the Duke paths and bypasses both Doom paths. In its four runs,
+HDMI audio samples were nonzero and one Basilisk II Doom underrun
+recovered. The paired Duke samples saw more matched iterations per
+second at slightly higher power. Demo progress and scene complexity
+vary. These counts cannot establish fixed-work speedups, sustained
+smoothness or a power saving. Keep rendering translation opt-in.
+
+A final all-path verification pass on the selection build compared
+42,592,951 iterations across four 32-second demo windows. All four
+reported zero block and leaf mismatches and zero timer IRQ retries.
+The Basilisk II Duke verifier session logged two recovered audio
+episodes (10 and 1 underruns). No sampled second showed an active
+underrun. The native texture run of Duke logged none. The cause of
+the intermittent audio events remains unresolved.

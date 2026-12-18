@@ -435,3 +435,28 @@ Each test skips a trap on each forward edge and checks two million whole
 loops after warmup. It requires matching checksums, zero errors, native
 work in enabled modes and at least 99% successful forward links in the
 linked modes. Interrupts can legitimately force an ordinary dispatch.
+
+### Conditional rendering experiments
+
+Use the Linux ARM64 experimental branch, disposable disks and the
+multi-block settings above. Start a new process for each selection.
+The rendering paths require MACEMU_MULTI_BLOCK=1 and either
+MACEMU_ARM64_LEAF=1 or MACEMU_ARM64_LEAF=verify.
+
+| MACEMU_PIXEL_LOOPS | Selection |
+| --- | --- |
+| unset or 0 | Previous multi-block paths |
+| control | Count all recognized loop entries and use existing execution paths |
+| 1 | Enable the indexed 68K texture loop and both PPC texture variants |
+| all | Also enable 68K doubled rows and the PPC word-store loop |
+
+Each translation handles one iteration. The 68K path checks the whole
+opcode sequence before dispatch and bounds destination spans against
+guest RAM or the current display. PPC checks the decoded sequence at
+creation and rejects writes to pages containing decoded instructions.
+The PPC word loop also rejects aliased destinations. The verifier runs
+the interpreter on live state and compares registers, branch destination,
+flags and output bytes to staged results. Track pixel_candidates,
+pixel_loops and block_errors over the same interval. Use the control
+selection for paired comparisons. Unrecognized instructions and failed
+guards use existing emulation paths.

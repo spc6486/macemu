@@ -58,7 +58,7 @@ static void profile_guest(unsigned key, unsigned family)
 #endif
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
-unsigned long pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1645,7 +1645,8 @@ void m68k_do_execute (void)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
 	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31) &&
 		a64leaf::multi_enabled() && !regs.spcflags && !regs.t0 && !regs.t1 &&
-		emulated_ticks<65512 && CPUType>=2) {
+		emulated_ticks<65512 && CPUType>=2 && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off &&
+		(cft_map(opcode)!=0x2818 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Textures)) {
 		static thread_local auto pixels=a64leaf::mode();
 		static thread_local a64leaf::MPixel kernels[2];
 		bool texture=cft_map(opcode)==0x1c31;
@@ -1665,7 +1666,7 @@ void m68k_do_execute (void)
 				frame=display->get_mac_frame_base();
 				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
 			}
-			if (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length)) {
+			if (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length,pixel_candidates)) {
 				unsigned count=texture?7:24;
 				if (verify) {
 					for (unsigned i=0;i<count;i++) {
