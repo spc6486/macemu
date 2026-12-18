@@ -429,3 +429,25 @@ Adaptive paused 65 times on SheepShaver and three on Basilisk II. These
 were isolated guest copies with a 1 GHz ceiling and thermal limits.
 The JIT runs predate the separate stability-755 timer retry and must not
 be treated as qualification for a combined build.
+
+### Adaptive lookup comparison on BookMac, December 17, 2026
+
+Compared 58ce8ae4 and b45c8d6a on the same Pi. A 1.8 GHz maximum applied
+only during this fixed-work comparison. At the sampled boundaries there
+were no active throttle flags. Each case passed verification with matching
+checksums over two million timed iterations per run. Median CPU ms from
+five timed runs in each mode, rounded to two decimals.
+
+| Basilisk II | Old adaptive | Revised adaptive | Revised interpreter |
+| --- | ---: | ---: | ---: |
+| Rewound byte | 169.52 | 124.29 | 116.97 |
+| Sequential byte | 84.75 | 81.98 | 120.30 |
+| Indexed | 78.15 | 78.90 | 129.12 |
+| Rotate | 69.09 | 69.13 | 151.98 |
+| Loop | 85.94 | 86.42 | 196.70 |
+
+The rejected byte workload used zero native operations and took about
+27% less CPU time with the new filter. It still cost about 6% more than
+interpretation. The other measurements show no comparable improvement.
+These numbers only measure the targeted 68K change. The independent
+SheepShaver interrupt fix lives on stability-755.
