@@ -650,6 +650,8 @@ void powerpc_cpu::execute(uint32 entry)
 	FixedWork bench(RAMBaseHost,RAMBase,RAMSize);
 	// lwzx / add / xor / mullw / addi / b start
 	const uint32 loop[]={0x7c64282e,0x7cc61a14,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffec};
+    // lwzx / add / neg / extsb / mullw / b start. EXTSB writes a scratch GPR.
+    const uint32 unary[]={0x7c64282e,0x7cc61a14,0x7cc600d0,0x7c690774,0x7cc641d6,0x4bffffec};
     const uint32 store[]={0x7cc63a14,0x38c60001,0x7cc641d6,0x38c60001,0x7cc4292e,0x4200ffec};
     const uint32 floating[]={0xfcc6082a,0xfce03050,0xfd003a10,0xfcc04090,0xfca03110,0x4bffffec};
     // srw r0,r6,r10 / lbzx r0,r7,r0 / add r6,r6,r0 / b start.
@@ -660,7 +662,7 @@ void powerpc_cpu::execute(uint32 entry)
 	for (unsigned i=0;i<(bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
-        const uint32 *program=bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
+        const uint32 *program=bench.unary?unary:bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         // Repeat the four unary operations, preserving a single FPSCR update.
         uint32 op=bench.long_fp ? (i==13?0x4bffffccu:i?floating[1+(i-1)%4]:floating[0]) : program[i];
         if (!i && bench.word) op=0xa0640004; // lhz r3,4(r4)

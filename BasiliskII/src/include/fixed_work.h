@@ -19,7 +19,9 @@ struct FixedWork {
 #else
     const bool indexed=selected("indexed"), stream=selected("stream"), post=stream || selected("post");
 #endif
-    const bool word=selected("word");
+    const bool scaled=selected("scaled"), displaced=selected("displaced");
+    const bool word=selected("word") || scaled || displaced;
+    const bool unary=selected("unary");
     unsigned completed=0;
     uint32_t start_pc;
     unsigned long baseline=0;
@@ -57,6 +59,7 @@ struct FixedWork {
         for (unsigned i=0;i<completed;i++) {
 #ifdef SHEEPSHAVER
             if (raster) { ref+=(input>>24)*(long_raster?5u:1u); continue; }
+            if (unary) { ref=(0u-(ref+input))*3u; continue; }
             if (store) { ref=(ref+5)*3+1; continue; }
             if (floating) { ++ref; continue; }
 #else

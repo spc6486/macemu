@@ -6,6 +6,9 @@
 using namespace a64leaf;
 int main() {
     std::mt19937 rand(755);
+    for (unsigned op=0;op<65536;op++)
+        assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||
+               MBlock::post(op) || MBlock::cmp(op) || MBlock::rotate(op) || (op>>8)==0x4a));
     Word f[16]={}, nz;
     for (unsigned cond: {0x66f8,0x6706}) {
         MBlock b;
@@ -120,6 +123,24 @@ int main() {
             if (first&128) a>>=24;
             assert(group.run(100,g,lr,pair,0,sizeof pair,ok)==100 && ok);
             assert(g[3]==a && g[13]==((a+b)-(((a+b)^c)&d))*b+1);
+        }
+    }
+    // Unary arithmetic including aliased registers. Reserved encodings
+    // and forms that update CR/XER must fall through to the interpreter.
+    for (Word xo: {208u,1844u,1908u}) for (Word dst: {3u,6u}) {
+        Word op=0x7c000000u|xo|(xo==208?(dst<<21)|(3u<<16):(3u<<21)|(dst<<16));
+        assert(PBlock::unary_integer(op));
+        assert(!PBlock::unary_integer(op|1) && !PBlock::unary_integer(op|2048));
+        Insn seq[]={{0x7c64282e},{op},{0x48000004}};
+        PBlock unary;
+        for (int j=0;j<32;j++) unary.ready(seq,3);
+        assert(unary.n==3);
+        for (unsigned j=0;j<65536;j++) {
+            Word a=j<2?j<<31:rand();
+            g[4]=4096; g[5]=0;
+            for (unsigned i=0;i<4;i++) ram[4096+i]=a>>(24-i*8);
+            assert(unary.run(100,g,lr,ram,0,sizeof ram,ok)==112 && ok);
+            assert(g[dst]==(xo==208?0u-a:xo==1844?Word(int16_t(a)):Word(int8_t(a))));
         }
     }
     // D-form loads with a negative displacement. Exhaust both signed
@@ -285,6 +306,29 @@ int main() {
             }
         }
     }
+    for (unsigned scale=0;scale<4;scale++) for (unsigned full: {0u,0x800u}) {
+        unsigned code[]={0x3030,0x20feu|full|(scale<<9),0x51c9,0xfffa};
+        auto read=[&](unsigned i){return code[i];};
+        MBlock block;
+        for (unsigned i=0;i<32;i++) block.ready(read,true);
+        assert(block.n==4 && block.ready(read,false)==(scale==0));
+        f[2]=full?0xfffffffe:0xabcdfffe;
+        f[8]=4100+(2<<scale);
+        assert(block.operand(ram,0,sizeof ram,f)==ram+4098);
+        code[1]|=0x100;
+        MBlock indirect;
+        for (unsigned i=0;i<64;i++) assert(!indirect.ready(read,true));
+    }
+    for (unsigned op: {0x1028u,0x2028u,0x3028u}) {
+        unsigned code[]={op,0xfffc,0x51c9,0xfffa};
+        MBlock disp;
+        for (int i=0;i<32;i++) disp.ready([&](unsigned j){return code[j];});
+        f[8]=4100; f[0]=0x12345678; f[1]=1;
+        assert(disp.n==4 && disp.operand(ram,0,sizeof ram,f)==ram+4096);
+        ram[4096]=0x80; ram[4097]=1; ram[4098]=2; ram[4099]=3;
+        assert(disp.run(f,ram+4096,nz)==0 && f[8]==4100);
+        assert(f[0]==(op==0x1028?0x12345680u:op==0x2028?0x80010203u:0x12348001u));
+    }
     for (unsigned op: {0x3018u,0x301fu,0x3030u}) {
         MBlock loop;
         unsigned code[]={op,0x51c9,0xfffc,0};
@@ -361,6 +405,11 @@ int main() {
         }
     }
     {
+        assert(MBlock::short_exit(0x4a80,0x6704));
+        assert(MBlock::short_exit(0xb080,0x66fc));
+        assert(!MBlock::short_exit(0x4ab0,0x6704));
+        assert(!MBlock::short_exit(0x4a80,0x51c9));
+        assert(!MBlock::short_exit(0x3030,0x66fc));
         Cost probe;
         LoopFilter filter;
         assert(!filter.repeated(0,0) && filter.repeated(0,0));

@@ -1576,12 +1576,16 @@ void m68k_do_execute (void)
     // Move one byte, add to D1, test, DBRA D3. Reset D3 on fallthrough.
     const uint16 indexed[]={0x1030,0x28fc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
     const uint16 post[]={0x1018,0xd280,0x4a81,0x51cb,0xfff8,0x76ff,0x60f2};
-    const uint16 *program=(bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
+    // MOVE.W -16(A0,D2.L*4),D0 or -4(A0),D0 with identical work.
+    const uint16 scaled[]={0x3030,0x2cf0,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    const uint16 displaced[]={0x3028,0xfffc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    const uint16 *program=bench.scaled?scaled:bench.displaced?displaced:
+        (bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
     for (unsigned i=0;i<(bench.post?7u:bench.rotate?6u:8u);i++)
-        WriteMacInt16(bench.start_pc+2*i,bench.word && !i?0x3030:program[i]);
+        WriteMacInt16(bench.start_pc+2*i,bench.word && program==indexed && !i?0x3030:program[i]);
     regs.regs[0]=0;
     regs.regs[3]=0xffff;
-    regs.regs[8]=RAMBaseMac+8192;
+    regs.regs[8]=RAMBaseMac+8192+(bench.displaced?4:0);
     if (bench.stream) {
         if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
         regs.regs[8]=RAMBaseMac+131072;
@@ -1631,9 +1635,8 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	// Probe CMP.L, TST and indexed MOVE.L entries. Per-opcode leaf dispatch dominated
-	// Duke's inner loop even when it did not find a native operation.
-	if (a64leaf::MBlock::post(cft_map(opcode)) || a64leaf::MBlock::rotate(cft_map(opcode)) || a64leaf::MBlock::cmp(cft_map(opcode)) || (cft_map(opcode)>>8)==0x4a || a64leaf::MBlock::indexed(cft_map(opcode))) {
+	// Check the opcode class once before touching the block cache.
+	if (a64leaf::MBlock::entry(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
 		static thread_local a64leaf::LoopFilter filter;
 		const unsigned op = cft_map(opcode);
@@ -1651,12 +1654,14 @@ void m68k_do_execute (void)
 			auto &b = blocks[((pc>>1)^(pc>>10))&255];
 			auto fetch = [&](unsigned i) { return ReadMacInt16(pc+2*i); };
 			const uint8 *data=nullptr;
+			if (mode==a64leaf::Adaptive && a64leaf::MBlock::short_exit(op,fetch(1)))
+				goto interpret_one;
 			if (mode==a64leaf::Adaptive && (op&0xfff8)==0x4a80 && (fetch(1)&0xfff8)==0x51c8) {
 				filter.reject_tail(pc);
 				goto interpret_one;
 			}
 			if ((mode!=a64leaf::Adaptive || b.cost.allowed()) &&
-				b.ready(fetch) && (b.base<0 ||
+				b.ready(fetch,CPUType>=2) && (b.base<0 ||
 				(data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,regs.regs)))) {
 				if (data) ++block_loads;
 				bool sample=mode==a64leaf::Adaptive && b.cost.trial();
@@ -1702,7 +1707,7 @@ void m68k_do_execute (void)
 						if ((bench.post && !bench.stream) || bench.completed+1==
 							(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds)) break;
 #endif
-						if (!b.ready(fetch)) break;
+						if (!b.ready(fetch,CPUType>=2)) break;
 						if (data && b.address(file)!=RAMBaseMac+uint32(data-RAMBaseHost)) {
 							data=b.operand(RAMBaseHost,RAMBaseMac,RAMSize,file);
 							if (!data) break;
@@ -1748,7 +1753,7 @@ block_done:
             if (regs.regs[8]!=RAMBaseMac+131072+bench.completed+1) _Exit(6);
         } else if (bench.post) {
             if (regs.regs[8]!=RAMBaseMac+8193) _Exit(6);
-            regs.regs[8]=RAMBaseMac+8192;
+            regs.regs[8]=RAMBaseMac+8192+(bench.displaced?4:0);
     if (bench.stream) {
         if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
         regs.regs[8]=RAMBaseMac+131072;

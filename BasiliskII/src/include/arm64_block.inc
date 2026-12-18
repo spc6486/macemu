@@ -154,6 +154,23 @@ struct MBlock {
         return page.seal(w.p);
     }
     unsigned count() const { return n-unsigned(extended)-unsigned(dbra); }
+    static bool short_exit(unsigned op,unsigned next) {
+        // In adaptive mode leave two-instruction tests in the interpreter.
+        // A hint here never executes cached code or a speculative data read.
+        return (cmp(op) || (op&0xff38)==0x4a00) &&
+               (next>>12)==6 && (next&255) && !(next&1);
+    }
+    static bool entry(unsigned op) {
+        if ((op>>12)-1u<3u) {
+            unsigned ea=op&0x1f8;
+            return ea==0x18 || ea==0x28 || ea==0x30;
+        }
+        return rotate(op) || cmp(op) || (op>>8)==0x4a;
+    }
+    static bool displaced(unsigned op) {
+        unsigned kind=op&0xf1f8;
+        return kind==0x1028 || kind==0x2028 || kind==0x3028;
+    }
     static bool indexed(unsigned op) {
         return (op&0xf1f8)==0x1030 || (op&0xf1f8)==0x3030 || (op&0xf1f8)==0x2030 || (op&0xfff8)==0x4ab0;
     }
@@ -163,10 +180,11 @@ struct MBlock {
     Word address(const Word *file) const {
         Word addr=file[base];
         if (extended) {
+            if (displaced(words[0])) return addr+Word(int16_t(words[1]));
             unsigned ext=words[1];
             Word idx=file[ext>>12];
             if (!(ext&0x800)) idx=Word(int16_t(idx));
-            addr+=idx+Word(int8_t(ext));
+            addr+=(idx<<((ext>>9)&3))+Word(int8_t(ext));
         }
         return addr;
     }
@@ -183,7 +201,7 @@ struct MBlock {
         return ram_word(host,start,size,addr);
     }
     static bool memory(unsigned op) {
-        return post(op) || indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
+        return post(op) || displaced(op) || indexed(op) || (op&0xfff8)==0x4a90 || (op&0xf1f8)==0x2010;
     }
     static bool accepts(unsigned op) {
         return cmp(op) || math(op) || memory(op) || (op&0xf1f8)==0xc080 || (op&0xf1f8)==0x8080 ||
@@ -200,7 +218,7 @@ struct MBlock {
         for (unsigned i=0;i<n-1-unsigned(dbra);i++) {
             unsigned op=words[i], src=op&7, dest=(op>>9)&7;
             if (memory(op)) {
-                if (indexed(op)) ++i;
+                if (indexed(op) || displaced(op)) ++i;
                 if ((op>>12)==1) {
                     *w.p++=0x3940002f; // ldrb w15,[x1]
                     w.reg(dest); // preserve the high 24 bits
@@ -284,8 +302,9 @@ struct MBlock {
     // Recheck the exact guest bytes, including branch displacement. Never
     // run stale code. Retire a cold mapping after sustained conflicts.
     template<class Fetch>
-    bool ready(Fetch read) {
+    bool ready(Fetch read,bool scaled=false) {
         if (n) {
+            if (!scaled && indexed(words[0]) && (words[1]&0x0600)) return false;
             for (unsigned i=0;i<n;i++) if (read(i)!=words[i]) return miss();
             misses=0;
             return !page.failed;
@@ -338,9 +357,12 @@ struct MBlock {
             if (memory(op)) {
                 if (base>=0 || (i && post(op))) return false;
                 base=8+(op&7);
-                if (indexed(op)) {
-                    // Only a leading brief unscaled extension. No memory indirection.
-                    if (i || ((words[1]=read(1))&0x0700)) return false;
+                if (indexed(op) || displaced(op)) {
+                    // Only a leading d16 or brief extension. 68000/010 ignore
+                    // scale bits, and full-format addressing stays interpreted.
+                    if (i) return false;
+                    words[1]=read(1);
+                    if (indexed(op) && (words[1]&(scaled?0x0100:0x0700))) return false;
                     extended=true;
                     ++i;
                 }
@@ -472,6 +494,12 @@ struct PBlock {
     struct Span { const uint8_t *host; Word base, last; Store pending; Word carry; };
     static_assert(sizeof(Span)==32,"AArch64 RAM descriptor");
     bool guarded=false;
+    static bool unary_integer(Word op) {
+        // NEG without OE, EXTSB, EXTSH. Reject reserved RB and record forms.
+        if (op>>26!=31 || (op&0xf800)) return false;
+        unsigned xo=op&2047;
+        return xo==208 || xo==1908 || xo==1844;
+    }
     static bool arithmetic_entry(Word op) {
         return rotate(op) || (op>>26==31 && ((op&2047)==532 || (op&2047)==470));
     }
@@ -598,6 +626,12 @@ struct PBlock {
                     *w.p++=0x2a0f0000|(dst<<5)|w.output(a);
                 } else w.copy(w.output(a),15);
             }
+            else if (unary_integer(op)) {
+                bool neg=(op&2047)==208;
+                unsigned src=w.reg(neg?a:d), out=w.output(neg?d:a);
+                if (neg) *w.p++=0x4b0003e0|(src<<16)|out;
+                else *w.p++=((op&2047)==1908?0x13001c00:0x13003c00)|(src<<5)|out;
+            }
             else if (k==31) {
                 unsigned xo=op&2047;
                 bool add=xo==532 || xo==20, mul=xo==470, sub=xo==80;
@@ -719,7 +753,7 @@ struct PBlock {
             if (raster) {
                 // Track outputs across instructions. LWZU writes both
                 // fields. Raster blocks never stage pixel stores.
-                bool ra=rotate(op) || k==24 || k==25 ||
+                bool ra=rotate(op) || (unary_integer(op) && xo!=208) || k==24 || k==25 ||
                     (k==31 && (xo==888 || xo==632 || xo==56 || xo==48 || xo==1072));
                 touched|=k==33?operands(op):Word(1)<<((op>>(ra?16:21))&31);
             } else touched|=operands(op);
@@ -744,7 +778,7 @@ struct PBlock {
             } else if (raster && k==31 && xo==20) {
                 writes_carry=true;
                 ++n;
-            } else if (rotate(op) || k==14 || k==15 || k==24 || k==25 ||
+            } else if (rotate(op) || unary_integer(op) || k==14 || k==15 || k==24 || k==25 ||
                 (k==31 && (xo==532 || xo==470 || xo==888 || xo==80 || xo==632 || xo==56 || xo==48 || xo==1072))) n++;
             else break;
         }
