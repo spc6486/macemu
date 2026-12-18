@@ -105,6 +105,22 @@ int main() {
             assert(pair.run(regs,&flags,(uint8_t*)&ar,(uint8_t*)&br)==2*PPair::laps);
             assert(regs[3]==y && regs[6]==input);
         }
+        Insn mid[]={{0x7c64282e},{0x7cc63a78},{0x7cc641d6},{0x38c60001},{0x48000008}};
+        Insn end[]={{0x7c64282e},{0x38c60000},{0x4bffffd0}};
+        PBlock m,c;
+        for (unsigned j=0;j<33;j++) {
+            m.ready(mid,5,false,20);
+            c.ready(end,3,false,21);
+        }
+        PPair cycle;
+        assert(cycle.ready(a,m,100,116,&c,140));
+        Word ar=__builtin_bswap32(3u), br=0, cr=__builtin_bswap32(12u);
+        Word ref=regs[6]=3;
+        for (unsigned i=0;i<PPair::laps;i++) ref=((ref+3)^4u)*3u+1;
+        assert(cycle.run(regs,&flags,(uint8_t*)&ar,(uint8_t*)&br,(uint8_t*)&cr)==3*PPair::laps);
+        assert(regs[6]==ref && regs[3]==12);
+        c.matched++;
+        assert(!cycle.ready(a,m,100,116,&c,140));
         assert(b.ready(tail,5,false,12));
         assert(!pair.ready(a,b,100,116)); // replaced descriptor
         PPair other;

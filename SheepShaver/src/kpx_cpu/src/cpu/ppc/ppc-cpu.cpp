@@ -1151,6 +1151,8 @@ void powerpc_cpu::execute(uint32 entry)
 				// Only link complete decoded integer blocks. Resolve the
 				// successor through the live guest cache on every transition.
 				const uint32 trace_head=bi->pc;
+				auto *head=source;
+				const uint8 *head_data=first_data;
 				for (unsigned depth=0;depth<7 && a64leaf::multi_enabled() &&
 					(mode==a64leaf::Native || mode==a64leaf::Verify) && pc()!=trace_head
 					&& prefix==bi->size && pc()!=bi->pc && !changed_code &&
@@ -1187,24 +1189,32 @@ void powerpc_cpu::execute(uint32 entry)
 									lr()=link;
 									if (next.conditional) ctr()=count;
 								}
-								if (!verify && source && out==bi->pc && source!=&next
+								bool triple=depth==1 && head && head!=&next && head!=source && out==trace_head;
+								if (!verify && source && (triple || out==bi->pc) && source!=&next
 #ifdef MACEMU_FIXED_WORK
 									&& bench.completed+9<(bench.completed<bench.warm?bench.warm:bench.warm+bench.rounds)
 #endif
 								) {
 									static thread_local a64leaf::PPair pairs[64];
 									auto &pair=pairs[(out>>2)&63];
-									if (pair.ready(*source,next,out,dest->pc)) {
-										uint32 edges=pair.run(regs().gpr,spcflags().pending_address(),first_data,second_data);
-										unsigned a=(edges+1)/2, b=edges/2;
-										if (edges&1) pc()=dest->pc;
+									auto &first=triple?*head:*source;
+									auto &second=triple?*source:next;
+									uint32 middle=triple?bi->pc:dest->pc;
+									if (pair.ready(first,second,out,middle,triple?&next:nullptr,dest->pc)) {
+										uint32 edges=pair.run(regs().gpr,spcflags().pending_address(),
+											triple?head_data:first_data,triple?first_data:second_data,second_data);
+										unsigned width=triple?3:2, rem=edges%width;
+										unsigned a=edges/width+(rem>=1), b=edges/width+(rem>=2);
+										unsigned c=triple?edges/width:0;
+										if (rem) pc()=rem==1?middle:dest->pc;
 										paired_blocks+=edges;
 										forwarded+=pair.saved[edges];
-										block_ops+=a*source->n+b*next.n;
-										block_loads+=a*source->loads+b*next.loads;
-										linked_blocks+=b;
+										block_ops+=a*first.n+b*second.n+c*next.n;
+										block_loads+=a*first.loads+b*second.loads+c*next.loads;
+										linked_blocks+=b+c;
+										trace_extensions+=c;
 #ifdef MACEMU_COUNT_GUEST
-										guest_executed+=a*source->n+b*next.n;
+										guest_executed+=a*first.n+b*second.n+c*next.n;
 #endif
 #ifdef MACEMU_FIXED_WORK
 										bench.completed+=a;
