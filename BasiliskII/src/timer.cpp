@@ -58,6 +58,23 @@ struct TMDesc {
 
 static TMDesc *tmDescList;
 
+// Guest callbacks may remove themselves, a later task or the entire
+// queue. Track suspended walks on the emulation thread, including nested
+// dispatch. New tasks are prepended and wait until the next interrupt.
+struct TimerWalk {
+	static TimerWalk *active;
+	TimerWalk *outer;
+	TMDesc *next;
+	TimerWalk() : outer(active), next(tmDescList) { active = this; }
+	~TimerWalk() { active = outer; }
+	TMDesc *take() {
+		TMDesc *item = next;
+		if (item) next = item->next;
+		return item;
+	}
+};
+TimerWalk *TimerWalk::active = NULL;
+
 #if PRECISE_TIMING
 #ifdef PRECISE_TIMING_BEOS
 static thread_id timer_thread = -1;
@@ -90,6 +107,8 @@ static void *timer_func(void *arg);
 
 inline static void free_desc(TMDesc *desc)
 {
+	for (TimerWalk *w = TimerWalk::active; w; w = w->outer)
+		if (w->next == desc) w->next = desc->next;
 	if (desc == tmDescList) {
 		tmDescList = desc->next;
 	} else {
@@ -161,6 +180,7 @@ static void dequeue_tm(uint32 tm)
 // The deadline and sleep transition must use one lock. A POSIX signal
 // can arrive after clock_nanosleep copies the old deadline but before
 // the worker blocks, leaving a newly primed task asleep indefinitely.
+unsigned long timer_irq_retries;
 static pthread_cond_t deadline_changed = PTHREAD_COND_INITIALIZER;
 
 static void publish_deadline()
@@ -255,6 +275,8 @@ void TimerReset(void)
 	wakeup_time = wakeup_time_max;
 	publish_deadline();
 #endif
+	for (TimerWalk *w = TimerWalk::active; w; w = w->outer)
+		w->next = NULL;
 	TMDesc *desc = tmDescList;
 	while (desc) {
 		TMDesc *next = desc->next;
@@ -509,6 +531,7 @@ static void *timer_func(void *arg)
 #ifdef PRECISE_TIMING_POSIX
 static void *timer_func(void *arg)
 {
+	tm_time_t retry = wakeup_time_max;
 	pthread_mutex_lock(&wakeup_time_lock);
 	while (!timer_thread_cancel) {
 		if (timer_cmp_time(wakeup_time, wakeup_time_max) == 0) {
@@ -522,7 +545,19 @@ static void *timer_func(void *arg)
 		// A simultaneous reset or rearm can win the mutex on expiry.
 		if (timer_thread_cancel || timer_cmp_time(deadline, wakeup_time) != 0)
 			continue;
-		wakeup_time = wakeup_time_max;
+		// Raising the flag does not prove that the guest serviced it.
+		// TimerInterrupt publishes the next real deadline after dispatch.
+		// Until then keep one bounded-rate reminder. A reset, removal or
+		// rearm replaces it under this mutex. Never run callbacks here.
+		if (timer_cmp_time(deadline, retry) == 0)
+			++timer_irq_retries;
+		clock_gettime(CLOCK_REALTIME, &retry);
+		retry.tv_nsec += 50000000;
+		if (retry.tv_nsec >= 1000000000) {
+			++retry.tv_sec;
+			retry.tv_nsec -= 1000000000;
+		}
+		wakeup_time = retry;
 		pthread_mutex_unlock(&wakeup_time_lock);
 		SetInterruptFlag(INTFLAG_TIMER);
 		TriggerInterrupt();
@@ -543,9 +578,8 @@ void TimerInterrupt(void)
 	// Look for active TMTasks that have expired
 	tm_time_t now;
 	timer_current_time(now);
-	TMDesc *desc = tmDescList;
-	while (desc) {
-		TMDesc *next = desc->next;
+	TimerWalk walk;
+	while (TMDesc *desc = walk.take()) {
 		uint32 tm = desc->task;
 		if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
@@ -557,14 +591,13 @@ void TimerInterrupt(void)
 			uint32 addr = ReadMacInt32(tm + tmAddr);
 			if (addr) {
 				D(bug("Calling TimeTask %08lx, addr %08lx\n", tm, addr));
-				M68kRegisters r;
+				M68kRegisters r = {};
 				r.a[0] = addr;
 				r.a[1] = tm;
 				Execute68k(r.a[0], &r);
 				D(bug(" returned from TimeTask\n"));
 			}
 		}
-		desc = next;
 	}
 
 #if PRECISE_TIMING

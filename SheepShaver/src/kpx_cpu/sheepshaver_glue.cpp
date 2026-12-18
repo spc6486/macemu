@@ -957,6 +957,7 @@ void TriggerInterrupt(void)
 #include "native_return.h"
 unsigned long native_return_repairs;
 
+unsigned long native_stack_repairs;
 void HandleInterrupt(powerpc_registers *r)
 {
 #ifdef USE_SDL_VIDEO
@@ -988,6 +989,8 @@ void HandleInterrupt(powerpc_registers *r)
 
 			const uint32 saved_context = ReadMacInt32(KERNEL_DATA_BASE + 0x660);
 			const uint32 saved_area = ReadMacInt32(KERNEL_DATA_BASE + 0x65c);
+			const uint32 saved_sp = ReadMacInt32(KERNEL_DATA_BASE + 0x11f4);
+			const uint32 saved_r1 = ReadMacInt32(KERNEL_DATA_BASE + 0x120c);
 			const uint32 saved_level = ReadMacInt32(KERNEL_DATA_BASE + 0x12cc);
 			// Prepare for 68k interrupt level 1
 			WriteMacInt16(ReadMacInt32(KERNEL_DATA_BASE + 0x67c), 1);
@@ -1016,8 +1019,16 @@ void HandleInterrupt(powerpc_registers *r)
 						ReadMacInt32(KERNEL_DATA_BASE + 0x658))) {
 					// The abandoned 68K interrupt may still mask level one.
 					// Preserve all other status bits and queued interrupts.
-					if (stale_native_level(saved_level, ReadMacInt32(KERNEL_DATA_BASE + 0x12cc)))
+					if (stale_native_level(saved_level, ReadMacInt32(KERNEL_DATA_BASE + 0x12cc))) {
+						if (stale_irq_stack(SignalStackBase()-64, saved_sp, saved_r1,
+								ReadMacInt32(KERNEL_DATA_BASE + 0x11f4),
+								ReadMacInt32(KERNEL_DATA_BASE + 0x120c), RAMBase, RAMSize)) {
+							WriteMacInt32(KERNEL_DATA_BASE + 0x11f4, saved_sp);
+							WriteMacInt32(KERNEL_DATA_BASE + 0x120c, saved_r1);
+							++native_stack_repairs;
+						}
 						WriteMacInt32(KERNEL_DATA_BASE + 0x12cc, saved_level);
+					}
 					WriteMacInt32(KERNEL_DATA_BASE + 0x65c, saved_area);
 				}
 				WriteMacInt32(KERNEL_DATA_BASE + 0x660, saved_context);
@@ -1037,9 +1048,14 @@ void HandleInterrupt(powerpc_registers *r)
 #endif
 #if 1
 			// Execute full 68k interrupt routine
-			M68kRegisters r;
+			// Execute68k reads every argument register. Use the interrupted
+			// 68K register image, never uninitialized host stack contents.
+			M68kRegisters irq = {};
+			for (int i = 0; i < 8; ++i) irq.d[i] = r->gpr[8 + i];
+			for (int i = 0; i < 7; ++i) irq.a[i] = r->gpr[16 + i];
+			irq.a[7] = r->gpr[1];
 			uint32 old_r25 = ReadMacInt32(XLM_68K_R25);	// Save interrupt level
-			WriteMacInt32(XLM_68K_R25, 0x21);			// Execute with interrupt level 1
+			WriteMacInt32(XLM_68K_R25, nested_irq_level(old_r25));			// Execute with interrupt level 1
 			static const uint8 proc_template[] = {
 				0x3f, 0x3c, 0x00, 0x00,			// move.w	#$0000,-(sp)	(fake format word)
 				0x48, 0x7a, 0x00, 0x0a,			// pea		@1(pc)			(return address)
@@ -1049,7 +1065,7 @@ void HandleInterrupt(powerpc_registers *r)
 				M68K_RTS >> 8, M68K_RTS & 0xff	// @1
 			};
 			BUILD_SHEEPSHAVER_PROCEDURE(proc);
-			Execute68k(proc, &r);
+			Execute68k(proc, &irq);
 			WriteMacInt32(XLM_68K_R25, old_r25);		// Restore interrupt level
 #else
 			// Only update cursor

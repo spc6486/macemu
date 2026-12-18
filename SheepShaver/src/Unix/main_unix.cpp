@@ -1727,12 +1727,20 @@ volatile uint32 InterruptFlags = 0;
 
 void SetInterruptFlag(uint32 flag)
 {
+#if defined(__linux__) && defined(__aarch64__)
+	__atomic_fetch_or(&InterruptFlags, flag, __ATOMIC_ACQ_REL);
+#else
 	atomic_or((int *)&InterruptFlags, flag);
+#endif
 }
 
 void ClearInterruptFlag(uint32 flag)
 {
+#if defined(__linux__) && defined(__aarch64__)
+	__atomic_fetch_and(&InterruptFlags, ~flag, __ATOMIC_ACQ_REL);
+#else
 	atomic_and((int *)&InterruptFlags, ~flag);
+#endif
 }
 
 
