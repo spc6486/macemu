@@ -57,7 +57,7 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
-unsigned long trace_extensions;
+unsigned long trace_extensions, branch_fast;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1679,6 +1679,7 @@ void m68k_do_execute (void)
 				uint64_t t0=sample?a64leaf::Cost::now():0;
 				uint32 target=pc+b.run(file,data,nz,&x,&vc);
 				block_ops+=b.count();
+				branch_fast+=b.n==2 && (b.words[0]&0xfff8)==0x4a80 && (b.words[1]&0xfe00)!=0x6600;
 				dbra_ops+=b.dbra;
 				byte_reads+=data && b.words[0]>>12==1;
 				post_reads+=b.post(b.words[0]);

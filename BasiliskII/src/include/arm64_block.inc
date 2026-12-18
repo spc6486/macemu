@@ -342,7 +342,10 @@ struct MBlock {
             }
             if (i && (op>>12)==6 && ((op>>8)&15)>=2 && (op&255) && !(op&1)) {
                 comparison=!(extended && i==2) && cmp(words[i-1]);
-                if (!comparison && (op&0xfe00)!=0x6600) return false;
+                // TST also defines every condition. CMP W15,#0 produces
+                // N/Z, clears V and sets C (the inverse of 68K borrow).
+                if (!comparison && (op&0xfe00)!=0x6600 &&
+                    (i!=1 || (words[0]&0xfff8)!=0x4a80)) return false;
                 // ROL sets carry. Only allow it before a flag-defining op.
                 if (!(extended && i==2) &&
                     ((words[i-1]&0xfff8)==0xe198 || math(words[i-1]))) return false;

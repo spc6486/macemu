@@ -28,7 +28,10 @@ int main() {
     }
     // CMP.L D1,D0 with each short integer condition, including overflow.
     for (unsigned cc=2;cc<16;cc++) {
-        MBlock cmp;
+        MBlock cmp, tst;
+        unsigned test[]={0x4a80,0x60fc|(cc<<8)};
+        for (int j=0;j<32;j++) tst.ready([&](unsigned k){return test[k];});
+        assert(tst.n==2);
         unsigned code[10]={0xb081,0x60fc|(cc<<8)};
         for (int i=0;i<32;i++) cmp.ready([&](unsigned j){return code[j];});
         assert(cmp.n==2 && cmp.comparison);
@@ -42,6 +45,11 @@ int main() {
                          diff>=0,diff<0,diff>0,diff<=0};
             assert(delta==(take[cc]?0:4) && nz==a-b && vc==2*v+(a<b));
             assert(x==Word(i&1) && f[0]==a && f[1]==b);
+            int32_t s=int32_t(f[0]=i%5?a:0);
+            bool sign[]={false,false,s!=0,!s,true,false,s!=0,!s,true,false,
+                         s>=0,s<0,s>=0,s<0,s>0,s<=0};
+            assert(tst.run(f,nullptr,nz,&x,&vc)==(sign[cc]?0:4));
+            assert(nz==f[0] && !vc && x==Word(i&1));
         }
     }
     alignas(4) uint8_t ram[4100]={};

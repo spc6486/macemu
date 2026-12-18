@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long paired_blocks, trace_extensions;
+unsigned long paired_blocks, trace_extensions, branch_fast;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -1120,8 +1120,31 @@ void powerpc_cpu::execute(uint32 entry)
 					uint32 cmp=bi->di[prefix].opcode, k=cmp>>26;
 					if ((k==10 || k==11 || (k==31 && ((cmp&2047)==0 || (cmp&2047)==64))) &&
 						!(cmp&0x00600000)) {
-						bi->di[prefix].execute(this,cmp);
-						bi->di[prefix+1].execute(this,bi->di[prefix+1].opcode);
+						uint32 bc=bi->di[prefix+1].opcode;
+						uint32 a=regs().gpr[(cmp>>16)&31];
+						uint32 b=k==31?regs().gpr[(cmp>>11)&31]:
+							(k==10?cmp&65535:uint32(int16_t(cmp)));
+						bool logical=k==10 || (k==31 && (cmp&64));
+						bool lt=logical?a<b:int32(a)<int32(b);
+						unsigned shift=28-4*((cmp>>23)&7);
+						uint32 field=(a==b?2u:lt?8u:4u)|(xer().get_so()?1u:0u);
+						uint32 flags=(cr().get()&~(15u<<shift))|(field<<shift);
+						uint32 count=ctr(), link=lr();
+						uint32 out=a64leaf::PBlock::branch_target(pc()+4,bc,count,flags,link);
+						if (mode==a64leaf::Verify) {
+							bi->di[prefix].execute(this,cmp);
+							bi->di[prefix+1].execute(this,bc);
+							if (flags!=cr().get() || out!=pc() || count!=ctr() || link!=lr()) {
+								++block_errors;
+								mode=a64leaf::Off;
+							}
+						} else {
+							cr().set(flags);
+							ctr()=count;
+							lr()=link;
+							pc()=out;
+						}
+						++branch_fast;
 						prefix+=2;
 					}
 				}
