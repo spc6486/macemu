@@ -19,7 +19,9 @@ export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 export HOME=$tmp XDG_CONFIG_HOME=$tmp/.config MACEMU_BENCH_EMPTY=1 SDL_AUDIODRIVER=dummy
 mkdir -p "$XDG_CONFIG_HOME"
 printf 'rom %s\nramsize 67108864\nnocdrom true\nfloppy /dev/null\n' "$rom" >"$tmp/prefs"
-if [[ ${MACEMU_BENCH_CASE:-} == multi ]]; then
+if [[ ${MACEMU_BENCH_CASE:-} == multi || ${MACEMU_BENCH_CASE:-} == trace ]]; then
+    expected=2000000
+    if [[ $MACEMU_BENCH_CASE == trace ]]; then expected=4000000; fi
     # One forward edge into the second block, one backedge per round.
     # Interleave controls to reduce bias from changing Pi temperature.
     for mode in verify off single linked linked single off single off linked off linked single linked off single; do
@@ -39,7 +41,7 @@ if [[ ${MACEMU_BENCH_CASE:-} == multi ]]; then
         grep '^LINKS ' "$tmp/run"
         if [[ $link == 1 ]]; then
             # A host notification may force a normal dispatch at any edge.
-            awk '/^LINKS / {ok=($2>=1980000 && $2<=2000000)} END {exit !ok}' "$tmp/run"
+            awk -v n="$expected" '/^LINKS / {ok=($2>=n*0.99 && $2<=n)} END {exit !ok}' "$tmp/run"
         else
             grep -qx 'LINKS 0' "$tmp/run"
         fi

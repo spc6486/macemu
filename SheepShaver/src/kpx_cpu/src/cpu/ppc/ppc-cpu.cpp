@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long paired_blocks;
+unsigned long paired_blocks, trace_extensions;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -656,6 +656,9 @@ void powerpc_cpu::execute(uint32 entry)
     // lwzx / add / b +8 / trap / lwzx / xor / mullw / addi / b start
     const uint32 multi[]={0x7c64282e,0x7cc61a14,0x48000008,0x7fe00008,
                           0x7c64282e,0x7cc63a78,0x7cc641d6,0x38c60001,0x4bffffe0};
+    const uint32 trace[]={0x7c64282e,0x7cc61a14,0x48000008,0x7fe00008,
+                          0x7c64282e,0x7cc63a78,0x7cc641d6,0x38c60001,0x48000008,0x7fe00008,
+                          0x7c64282e,0x38c60000,0x4bffffd0};
     const uint32 store[]={0x7cc63a14,0x38c60001,0x7cc641d6,0x38c60001,0x7cc4292e,0x4200ffec};
     const uint32 floating[]={0xfcc6082a,0xfce03050,0xfd003a10,0xfcc04090,0xfca03110,0x4bffffec};
     // srw r0,r6,r10 / lbzx r0,r7,r0 / add r6,r6,r0 / b start.
@@ -663,10 +666,10 @@ void powerpc_cpu::execute(uint32 entry)
     const uint32 raster_loop[]={0x7cc05430,0x7c0700ae,0x7cc60214,0x4bfffff4};
     if (bench.store) ctr()=bench.warm+bench.rounds+1;
     if (bench.floating) { fpr(6)=0; fpr(1)=1; fpscr()=0; }
-	for (unsigned i=0;i<(bench.multi?9u:bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
+	for (unsigned i=0;i<(bench.trace?13u:bench.multi?9u:bench.long_raster?16u:bench.long_fp?14u:bench.raster?4u:6u);i++) {
 		// LWZX, two RLWINM / RLWIMI pairs, B
         const uint32 pack[]={0x7c64282e,0x54c6402e,0x5066063e,0x54c6402e,0x5066063e,0x4bffffec};
-        const uint32 *program=bench.multi?multi:bench.unary?unary:bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
+        const uint32 *program=bench.trace?trace:bench.multi?multi:bench.unary?unary:bench.raster?raster_loop:bench.store?store:bench.floating?floating:bench.rotate?pack:loop;
         // Repeat the four unary operations, preserving a single FPSCR update.
         uint32 op=bench.long_fp ? (i==13?0x4bffffccu:i?floating[1+(i-1)%4]:floating[0]) : program[i];
         if (!i && bench.word) op=0xa0640004; // lhz r3,4(r4)
@@ -1124,13 +1127,15 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 				// Only link complete decoded integer blocks. Resolve the
 				// successor through the live guest cache on every transition.
-				if (a64leaf::multi_enabled() && (mode==a64leaf::Native || mode==a64leaf::Verify)
+				const uint32 trace_head=bi->pc;
+				for (unsigned depth=0;depth<7 && a64leaf::multi_enabled() &&
+					(mode==a64leaf::Native || mode==a64leaf::Verify) && pc()!=trace_head
 					&& prefix==bi->size && pc()!=bi->pc && !changed_code &&
 					!is_logging() && spcflags().empty()
 #ifdef MACEMU_FIXED_WORK
 					&& (!bench.multi || pc()!=bench.start_pc)
 #endif
-				) {
+					;++depth) {
 					block_info *dest=my_block_cache.find(pc());
 					if (dest && (dest->probes&4)) {
 						auto &next=integer_blocks[((pc()>>2)^(pc()>>10))&255];
@@ -1179,6 +1184,9 @@ void powerpc_cpu::execute(uint32 entry)
 #endif
 									}
 								}
+								if (depth) ++trace_extensions;
+								source=&next;
+								first_data=second_data;
 								bi=dest;
 								prefix=next.n;
 								++linked_blocks;
@@ -1187,9 +1195,11 @@ void powerpc_cpu::execute(uint32 entry)
 #ifdef MACEMU_COUNT_GUEST
 								guest_executed+=dest->size;
 #endif
+								continue;
 							}
 						}
 					}
+					break;
 				}
 #endif
 				const int r = (bi->size-prefix) % 4;
@@ -1209,7 +1219,7 @@ void powerpc_cpu::execute(uint32 entry)
 				if (bench.store && (ctr()!=bench.warm+bench.rounds-bench.completed ||
                     vm_read_memory_4(RAMBase+8192)!=regs().gpr[6])) _Exit(6);
                 if (bench.floating && (fpr(5)!=-fpr(6) || (fpscr()&0x1f000)!=0x4000)) _Exit(7);
-                if (bench.multi && pc()==bench.start_pc+16) {
+                if (bench.multi && (pc()==bench.start_pc+16 || (bench.trace && pc()==bench.start_pc+40))) {
                     bi=my_block_cache.find(pc());
                     if (!bi) break;
                     continue;

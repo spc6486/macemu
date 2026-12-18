@@ -57,6 +57,7 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
+unsigned long trace_extensions;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1582,9 +1583,12 @@ void m68k_do_execute (void)
     // Two taken branches. The skipped word is illegal if the link is wrong.
     const uint16 multi[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
                           0x4a80,0xb581,0x4841,0x4841,0x4a80,0x66e8};
-    const uint16 *program=bench.multi?multi:bench.scaled?scaled:bench.displaced?displaced:
+    const uint16 trace[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
+                          0x4a80,0xb581,0x4841,0x4841,0x4a80,0x6602,0x4afc,
+                          0x4a80,0x4841,0x4841,0x4a80,0x66dc};
+    const uint16 *program=bench.trace?trace:bench.multi?multi:bench.scaled?scaled:bench.displaced?displaced:
         (bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
-    for (unsigned i=0;i<(bench.multi?12u:bench.post?7u:bench.rotate?6u:8u);i++)
+    for (unsigned i=0;i<(bench.trace?18u:bench.multi?12u:bench.post?7u:bench.rotate?6u:8u);i++)
         WriteMacInt16(bench.start_pc+2*i,bench.word && program==indexed && !i?0x3030:program[i]);
     regs.regs[0]=0;
     regs.regs[3]=0xffff;
@@ -1733,15 +1737,16 @@ void m68k_do_execute (void)
 					SET_CFLG(vc&1);
 					m68k_setpc(target);
 				}
-				// Link a second native block at the actual exit. The first
+				// Follow a bounded native trace at the actual exit. The first
 				// block has committed. A failed guard resumes at its successor.
-				if (a64leaf::multi_enabled() && (mode==a64leaf::Native || mode==a64leaf::Verify)
-					&& target!=pc && !(target&1) && !regs.spcflags && !regs.t0 && !regs.t1
+				uint32 previous=pc;
+				for (unsigned depth=0;depth<7 && a64leaf::multi_enabled() && (mode==a64leaf::Native || mode==a64leaf::Verify)
+					&& target!=previous && target!=pc && !(target&1) && !regs.spcflags && !regs.t0 && !regs.t1
 					&& emulated_ticks+b.count()+10<65536 && target-RAMBaseMac<=RAMSize-20
 #ifdef MACEMU_FIXED_WORK
 					&& (!bench.multi || target!=bench.start_pc)
 #endif
-				) {
+					;++depth) {
 					auto &next=blocks[((target>>1)^(target>>10))&255];
 					auto read=[&](unsigned i) { return ReadMacInt16(target+2*i); };
 					const uint8 *operand=nullptr;
@@ -1768,6 +1773,9 @@ void m68k_do_execute (void)
 							SET_VFLG(vc>>1); SET_CFLG(vc&1);
 							m68k_setpc(exit_pc);
 						}
+						previous=target;
+						target=exit_pc;
+						if (depth) ++trace_extensions;
 						++linked_blocks;
 						block_ops+=next.count();
 						block_loads+=operand!=nullptr;
@@ -1775,7 +1783,7 @@ void m68k_do_execute (void)
 #ifdef MACEMU_COUNT_GUEST
 						guest_executed+=next.count();
 #endif
-					}
+					} else break;
 				}
 				emulated_ticks+=b.count()-1;
 #ifdef MACEMU_COUNT_GUEST
@@ -1800,7 +1808,7 @@ block_done:
         }
 		bench.step(m68k_getpc(),regs.regs[1],block_ops,block_errors);
     }
-	else if (m68k_getpc()-bench.start_pc>(bench.multi?22:14)) _Exit(4);
+	else if (m68k_getpc()-bench.start_pc>(bench.trace?34:bench.multi?22:14)) _Exit(4);
 	regs.spcflags=0;
 	emulated_ticks=0;
 	continue;

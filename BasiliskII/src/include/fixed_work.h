@@ -22,7 +22,7 @@ struct FixedWork {
 #endif
     const bool scaled=selected("scaled"), displaced=selected("displaced");
     const bool word=selected("word") || scaled || displaced;
-    const bool multi=selected("multi");
+    const bool trace=selected("trace"), multi=trace || selected("multi");
     const bool unary=selected("unary");
     unsigned completed=0;
     uint32_t start_pc;
