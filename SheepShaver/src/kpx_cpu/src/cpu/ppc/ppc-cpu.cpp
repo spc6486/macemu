@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -859,13 +859,14 @@ void powerpc_cpu::execute(uint32 entry)
 				if (kind) ++pixel_candidates;
 				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control && (mode==a64leaf::Native || mode==a64leaf::Verify) &&
 					!is_logging() && spcflags().empty()) {
-					static thread_local a64leaf::PPixel kernels[2];
+					static thread_local a64leaf::PPixel kernels[3];
 					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
 					uint32 shadow[32], *file=regs().gpr;
 					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
 					a64leaf::PPixel::State state{};
-					state.cr=cr().get(); state.ctr=ctr();
-					if (kernels[advance].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
+					bool pair=kind==a64leaf::PPixel::Pair;
+					if (kernels[pair?2:advance].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
 						prefix=bi->size;
 						bool again=advance?file[0]!=0:state.ctr!=0;
@@ -887,6 +888,7 @@ void powerpc_cpu::execute(uint32 entry)
 							xer().set_ca(state.carry);
 							pc()=out;
 						}
+						more_loops+=pair;
 						++pixel_loops;
 						render_ops+=prefix;
 						block_ops+=prefix;

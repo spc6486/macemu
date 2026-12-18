@@ -141,6 +141,17 @@ int main() {
             s.commit(mem,0,false);
             assert(s.matches(mem,0,false));
         }
+        PPixel pair;
+        regs[6]=1; regs[3]=2; regs[7]=8192; regs[4]=4096;
+        regs[8]=19000; regs[9]=4; regs[10]=0;
+        s.carry=1; s.ctr=1;
+        assert(pair.run(PPixel::Pair,regs,mem,0,sizeof mem,pages,s,false));
+        assert(regs[0]==mem[4096+mem[8195]] && regs[6]==5 && regs[8]==19008);
+        assert(s.values[0]==mem[4096+mem[8193]] && !s.ctr && s.carry);
+        s.commit(mem,0,false);
+        assert(s.matches(mem,0,false));
+        regs[8]=8195; // first store aliases second source
+        assert(!pair.run(PPixel::Pair,regs,mem,0,sizeof mem,pages,s,false));
         regs[8]=8192; regs[6]=10000; regs[1]=12000;
         regs[4]=0xabcd; s.cr=0xabcdef;
         memset(mem+12032,0,4); mem[12035]=1;

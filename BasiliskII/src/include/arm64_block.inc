@@ -237,8 +237,14 @@ struct MPixel {
 // pages are checked again before running the selected native body.
 struct PPixel {
     Page page;
-    enum Kind { None, Texture6, Texture7, Advance };
+    enum Kind { None, Texture6, Texture7, Advance, Pair };
     template<class D> static unsigned classify(const D *di,unsigned n) {
+        if (n==11 && di[10].opcode==0x4200ffd8) {
+            // Two SRW / LBZX / LBZX / ADD / STBUX groups, then BDNZ.
+            const Word group[]={0x7cc05430,0x7c0700ae,0x7c0400ae,0x7cc61a14,0x7c0849ee};
+            for (unsigned i=0;i<10;i++) if (di[i].opcode!=group[i%5]) return None;
+            return Pair;
+        }
         if (n==7 && (di[0].opcode==0x54ab353e || di[0].opcode==0x54ab3cfe)) {
             // RLWINM / SUBFC / SUBFE / LBZX / LBZX / STBU / BDNZ
             const Word rest[]={0x7cc93010,0x7caa2910,0x7d8858ae,0x7d8c20ae,0x9d87ffff,0x4200ffe8};
@@ -254,11 +260,20 @@ struct PPixel {
         }
         return None;
     }
-    bool compile(bool advance) {
+    bool compile(bool advance,bool pair=false) {
         Word *p=page.begin(24);
         if (!p) return false;
         *p++=landing;
-        if (advance) {
+        if (pair) {
+            // Both texture reads have passed their guards. Advance the
+            // fixed-point coordinate and destination by two steps.
+            *p++=0xb9401803; *p++=0xb9400c04;
+            *p++=0xb9402005; *p++=0xb9402406;
+            *p++=0x0b040463; *p++=0x0b0604a5;
+            *p++=0xb9001803; *p++=0xb9002005;
+            *p++=0xb9400424; *p++=0xb9000004; // last pixel in r0
+            *p++=0x2a1f03e0;
+        } else if (advance) {
             *p++=0xb9401803; *p++=0x11001063; *p++=0xb9001803; // r6 += 4
             *p++=0xb9400024; *p++=0x71000484; // subs w4,count,#1
             *p++=0xb9000004; *p++=0x1a9f37e0; // r0 and CA
@@ -278,15 +293,21 @@ struct PPixel {
     }
     struct State {
         Word addr[3], values[3], carry, cr, ctr;
+        bool pair=false;
         void commit(uint8_t *host,Word base,bool advance) const {
-            if (!advance) { host[addr[0]-base]=uint8_t(values[0]); return; }
+            if (!advance) {
+                host[addr[0]-base]=uint8_t(values[0]);
+                if (pair) host[addr[1]-base]=uint8_t(values[1]);
+                return;
+            }
             for (unsigned i=0;i<3;i++) {
                 Word be=__builtin_bswap32(values[i]);
                 memcpy(host+(addr[i]-base),&be,4);
             }
         }
         bool matches(const uint8_t *host,Word base,bool advance) const {
-            if (!advance) return host[addr[0]-base]==values[0];
+            if (!advance) return host[addr[0]-base]==values[0] &&
+                (!pair || host[addr[1]-base]==values[1]);
             for (unsigned i=0;i<3;i++) {
                 Word be;
                 memcpy(&be,host+(addr[i]-base),4);
@@ -304,7 +325,23 @@ struct PPixel {
         };
         bool advance=kind==Advance;
         Word input[2]={};
-        if (advance) {
+        s.pair=kind==Pair;
+        if (s.pair) {
+            if (!f[9]) return false;
+            unsigned sh=f[10]&63;
+            for (unsigned i=0;i<2;i++) {
+                Word x=f[6]+i*f[3];
+                Word src=f[7]+(sh>=32?0:x>>sh);
+                if (src<base || src-base<4096 || src-base>=size) return false;
+                Word palette=f[4]+host[src-base];
+                if (palette<base || palette-base<4096 || palette-base>=size) return false;
+                // The second lookup must not see a stale pre-store byte.
+                if (i && (src==s.addr[0] || palette==s.addr[0])) return false;
+                s.addr[i]=f[8]+(i+1)*f[9];
+                if (!writable(s.addr[i])) return false;
+                input[i]=s.values[i]=host[palette-base];
+            }
+        } else if (advance) {
             Word ptr=s.addr[0]=f[8], dst=s.addr[1]=f[6], count=s.addr[2]=f[1]+32;
             if (ptr==dst || count==ptr || count==dst) return false;
             for (Word addr:s.addr)
@@ -324,8 +361,9 @@ struct PPixel {
             if (!writable(s.addr[0])) return false;
             input[1]=s.values[0]=host[palette-base];
         }
-        if (page.failed || (!page.code && !compile(advance))) return false;
-        s.carry=reinterpret_cast<Word(*)(Word*,const Word*)>(page.code)(f,input);
+        if (page.failed || (!page.code && !compile(advance,s.pair))) return false;
+        Word ca=reinterpret_cast<Word(*)(Word*,const Word*)>(page.code)(f,input);
+        if (!s.pair) s.carry=ca;
         if (advance) {
             s.values[2]=f[0];
             Word field=(int32_t(f[0])<0?8u:f[0]?4u:2u)|Word(so);
