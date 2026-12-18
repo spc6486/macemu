@@ -63,7 +63,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -802,6 +802,8 @@ void powerpc_cpu::execute(uint32 entry)
 					a64leaf::PBlock::indexed(op) ||
 					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
+				if (a64leaf::multi_enabled())
+					bi->probes|=a64leaf::PPixel::classify(bi->di,bi->size)<<5;
 				if (a64leaf::multi_candidates()) {
 					unsigned k=op>>26, xo=op&2047;
 					if (a64leaf::PBlock::load_op(op) || k==14 || k==15 || k==24 || k==25 ||
@@ -850,7 +852,43 @@ void powerpc_cpu::execute(uint32 entry)
 				const bool expanded=mode==a64leaf::Verify || mode==a64leaf::Transfers ||
 					mode==a64leaf::Combined;
 				const bool raster=expanded && (bi->probes&2);
-				if (expanded && (bi->probes&1) && !is_logging()) {
+				unsigned kind=bi->probes>>5;
+				if (kind && (mode==a64leaf::Native || mode==a64leaf::Verify) &&
+					!is_logging() && spcflags().empty()) {
+					static thread_local a64leaf::PPixel kernels[2];
+					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
+					uint32 shadow[32], *file=regs().gpr;
+					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+					a64leaf::PPixel::State state{};
+					state.cr=cr().get(); state.ctr=ctr();
+					if (kernels[advance].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+							decoded_pages,state,xer().get_so()!=0)) {
+						prefix=bi->size;
+						bool again=advance?file[0]!=0:state.ctr!=0;
+						uint32 out=pc()+(again?0:4*prefix);
+						if (verify) {
+							for (unsigned i=0;i<prefix;i++)
+								bi->di[i].execute(this,bi->di[i].opcode);
+							if (pc()!=out || ctr()!=state.ctr || cr().get()!=state.cr ||
+								uint32(xer().get_ca())!=state.carry ||
+								memcmp(file,regs().gpr,sizeof shadow) ||
+								!state.matches(RAMBaseHost,RAMBase,advance)) {
+								++block_errors;
+								mode=a64leaf::Off;
+							}
+						} else {
+							state.commit(RAMBaseHost,RAMBase,advance);
+							ctr()=state.ctr;
+							cr().set(state.cr);
+							xer().set_ca(state.carry);
+							pc()=out;
+						}
+						++pixel_loops;
+						render_ops+=prefix;
+						block_ops+=prefix;
+						++conditional_ops;
+					}
+				} else if (expanded && (bi->probes&1) && !is_logging()) {
 					static thread_local a64leaf::TransferBlock transfers[256];
 					auto &tx=transfers[((pc()>>2)^(pc()>>10))&255];
 					a64leaf::TransferBlock::Args args;

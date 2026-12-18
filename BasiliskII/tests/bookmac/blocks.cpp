@@ -109,6 +109,45 @@ int main() {
     assert(f[0]==0x80000001 && f[1]==0x18000 && nz==f[1]);
     struct Insn { Word opcode; };
     {
+        PPixel tex, advance;
+        Insn line[]={{0x54ab353e},{0x7cc93010},{0x7caa2910},{0x7d8858ae},
+                     {0x7d8c20ae},{0x9d87ffff},{0x4200ffe8}};
+        assert(PPixel::classify(line,7)==PPixel::Texture6);
+        for (auto &i:line) {
+            i.opcode^=1; assert(!PPixel::classify(line,7)); i.opcode^=1;
+        }
+        uint8_t mem[24576]={};
+        Word pages[1]={}, regs[32]={};
+        for (unsigned i=4096;i<16384;i++) mem[i]=uint8_t(rand());
+        PPixel::State s{};
+        for (unsigned j=0;j<20000;j++) {
+            regs[4]=4096; regs[8]=8192; regs[7]=18000;
+            regs[5]=rand(); regs[6]=rand(); regs[9]=rand(); regs[10]=rand();
+            uint64_t a=(uint64_t(regs[5])<<32)|regs[6];
+            uint64_t b=(uint64_t(regs[10])<<32)|regs[9];
+            unsigned sh=j&1?7:6;
+            unsigned index=((regs[5]&63u)<<sh)|(regs[5]>>(32-sh));
+            s.ctr=j;
+            assert(tex.run(j&1?PPixel::Texture7:PPixel::Texture6,regs,mem,0,sizeof mem,pages,s,false));
+            assert(regs[11]==index && regs[12]==mem[4096+mem[8192+index]]);
+            assert(regs[5]==Word((a-b)>>32) && regs[6]==Word(a-b) && s.carry==(a>=b));
+            assert(s.ctr==j-1 && regs[7]==17999);
+            s.commit(mem,0,false);
+            assert(s.matches(mem,0,false));
+        }
+        regs[8]=8192; regs[6]=10000; regs[1]=12000;
+        regs[4]=0xabcd; s.cr=0xabcdef;
+        memset(mem+12032,0,4); mem[12035]=1;
+        assert(advance.run(PPixel::Advance,regs,mem,0,sizeof mem,pages,s,true));
+        assert(regs[6]==10004 && !regs[0] && s.carry && s.cr==0x30abcdef);
+        s.commit(mem,0,true);
+        assert(s.matches(mem,0,true));
+        pages[0]=1u<<2;
+        assert(!advance.run(PPixel::Advance,regs,mem,0,sizeof mem,pages,s,true));
+        pages[0]=0; regs[8]=regs[6];
+        assert(!advance.run(PPixel::Advance,regs,mem,0,sizeof mem,pages,s,false));
+    }
+    {
         Insn head[]={{0x7c64282e},{0x7cc61a14},{0x48000008}};
         Insn tail[]={{0x7c64282e},{0x7cc63a78},{0x7cc641d6},{0x38c60001},{0x4bffffe0}};
         PBlock a,b;
@@ -631,7 +670,8 @@ int main() {
             if(idx>=4096) g[10]=32,idx=0;
             mem[4096+idx]=91;mem[4608+91]=143;
             assert(raster.run(100,g,lr,mem,0,sizeof mem,ok)==116 && ok);
-            assert(g[0]==143 && g[6]==x+step);
+            // The random source can alias the palette entry just written.
+            assert(g[0]==mem[4608+mem[4096+idx]] && g[6]==x+step);
         }
     }
     {

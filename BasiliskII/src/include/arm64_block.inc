@@ -202,6 +202,110 @@ struct MPixel {
     }
 };
 
+// Classify once per PPC decode lifetime. All operands and destination
+// pages are checked again before running the selected native body.
+struct PPixel {
+    Page page;
+    enum Kind { None, Texture6, Texture7, Advance };
+    template<class D> static unsigned classify(const D *di,unsigned n) {
+        if (n==7 && (di[0].opcode==0x54ab353e || di[0].opcode==0x54ab3cfe)) {
+            // RLWINM / SUBFC / SUBFE / LBZX / LBZX / STBU / BDNZ
+            const Word rest[]={0x7cc93010,0x7caa2910,0x7d8858ae,0x7d8c20ae,0x9d87ffff,0x4200ffe8};
+            for (unsigned i=1;i<n;i++) if (di[i].opcode!=rest[i-1]) return None;
+            return di[0].opcode==0x54ab353e?Texture6:Texture7;
+        }
+        if (n==8 && di[0].opcode==0x30060004) {
+            // Two word stores, advance pointer, decrement the stack counter.
+            const Word rest[]={0x90080000,0x90860000,0x80010020,0x3400ffff,
+                               0x90010020,0x80c80000,0x4082ffe4};
+            for (unsigned i=1;i<n;i++) if (di[i].opcode!=rest[i-1]) return None;
+            return Advance;
+        }
+        return None;
+    }
+    bool compile(bool advance) {
+        Word *p=page.begin(24);
+        if (!p) return false;
+        *p++=landing;
+        if (advance) {
+            *p++=0xb9401803; *p++=0x11001063; *p++=0xb9001803; // r6 += 4
+            *p++=0xb9400024; *p++=0x71000484; // subs w4,count,#1
+            *p++=0xb9000004; *p++=0x1a9f37e0; // r0 and CA
+        } else {
+            *p++=0xb9401803; *p++=0xb9402404; // r6, r9
+            *p++=0xb9401405; *p++=0xb9402806; // r5, r10
+            *p++=0x6b040063; *p++=0x7a0600a5; // subs / sbcs
+            *p++=0x1a9f37e7; // capture CA before the pointer update
+            *p++=0xb9001803; *p++=0xb9001405;
+            *p++=0xb9401c03; *p++=0x51000463; *p++=0xb9001c03; // --r7
+            *p++=0xb9400024; *p++=0xb9002c04; // index to r11
+            *p++=0xb9400424; *p++=0xb9003004; // pixel to r12
+            *p++=0x2a0703e0;
+        }
+        *p++=ret;
+        return page.seal(p);
+    }
+    struct State {
+        Word addr[3], values[3], carry, cr, ctr;
+        void commit(uint8_t *host,Word base,bool advance) const {
+            if (!advance) { host[addr[0]-base]=uint8_t(values[0]); return; }
+            for (unsigned i=0;i<3;i++) {
+                Word be=__builtin_bswap32(values[i]);
+                memcpy(host+(addr[i]-base),&be,4);
+            }
+        }
+        bool matches(const uint8_t *host,Word base,bool advance) const {
+            if (!advance) return host[addr[0]-base]==values[0];
+            for (unsigned i=0;i<3;i++) {
+                Word be;
+                memcpy(&be,host+(addr[i]-base),4);
+                if (__builtin_bswap32(be)!=values[i]) return false;
+            }
+            return true;
+        }
+    };
+    bool run(unsigned kind,Word *f,const uint8_t *host,Word base,Word size,
+             const Word *decoded,State &s,bool so) {
+        if (!host || size<=4096 || base>~Word(0)-(size-1)) return false;
+        auto writable=[&](Word addr) {
+            return addr>=base && addr-base>=4096 && addr-base<size &&
+                   !(decoded[addr>>17]&(1u<<((addr>>12)&31)));
+        };
+        bool advance=kind==Advance;
+        Word input[2]={};
+        if (advance) {
+            Word ptr=s.addr[0]=f[8], dst=s.addr[1]=f[6], count=s.addr[2]=f[1]+32;
+            if (ptr==dst || count==ptr || count==dst) return false;
+            for (Word addr:s.addr)
+                if (!ram_word(host,base,size,addr) || !writable(addr)) return false;
+            Word be;
+            memcpy(&be,host+(count-base),4);
+            input[0]=__builtin_bswap32(be);
+            s.values[0]=dst+4; s.values[1]=f[4];
+        } else {
+            unsigned sh=kind==Texture6?6:7;
+            input[0]=((f[5]<<sh)|(f[5]>>(32-sh)))&((1u<<(sh+6))-1);
+            Word src=f[8]+input[0];
+            if (src<base || src-base<4096 || src-base>=size) return false;
+            Word palette=f[4]+host[src-base];
+            if (palette<base || palette-base<4096 || palette-base>=size) return false;
+            s.addr[0]=f[7]-1;
+            if (!writable(s.addr[0])) return false;
+            input[1]=s.values[0]=host[palette-base];
+        }
+        if (page.failed || (!page.code && !compile(advance))) return false;
+        s.carry=reinterpret_cast<Word(*)(Word*,const Word*)>(page.code)(f,input);
+        if (advance) {
+            s.values[2]=f[0];
+            Word field=(int32_t(f[0])<0?8u:f[0]?4u:2u)|Word(so);
+            s.cr=(s.cr&0x0fffffffu)|(field<<28);
+            return true;
+        }
+        --s.ctr;
+        return true;
+    }
+};
+
 struct MBlock {
     Cost cost;
     static constexpr unsigned limit=10;
