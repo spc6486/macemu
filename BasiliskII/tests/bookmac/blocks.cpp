@@ -141,6 +141,22 @@ int main() {
             s.commit(mem,0,false);
             assert(s.matches(mem,0,false));
         }
+        PPixel eight;
+        for (unsigned n=0;n<10000;n++) {
+            Word v[32]={}, expected[8];
+            v[11]=4096; v[10]=8192; v[12]=15000;
+            for (unsigned j=4;j<=9;j++) v[j]=rand();
+            Word x=v[9], count=v[7];
+            for (unsigned j=0;j<8;j++) {
+                Word coord=x+(j>=4?v[4]:0)+(j%4==1?v[8]:j%4==2?v[6]:j%4==3?v[5]:0);
+                expected[j]=mem[8192+mem[4096+(coord>>25)]];
+            }
+            assert(eight.run(PPixel::Eight,v,mem,0,sizeof mem,pages,s,false));
+            assert(v[9]==x+2*v[4] && v[7]==count-8 && s.carry==(count>=8));
+            assert(v[12]==17560);
+            s.commit(mem,0,false);
+            for (unsigned j=0;j<8;j++) assert(mem[17560+320*j]==expected[j]);
+        }
         PPixel col,affine;
         regs[8]=8192; regs[9]=17680; regs[31]=4096; regs[7]=0;
         s.cr=0xabcdef; s.ctr=1;

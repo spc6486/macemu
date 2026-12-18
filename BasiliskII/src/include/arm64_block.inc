@@ -245,8 +245,22 @@ struct MPixel {
 // pages are checked again before running the selected native body.
 struct PPixel {
     Page page;
-    enum Kind { None, Texture6, Texture7, Advance, Pair, Column, Affine, Kinds };
+    enum Kind { None, Texture6, Texture7, Advance, Pair, Column, Affine, Eight, Kinds };
     template<class D> static unsigned classify(const D *di,unsigned n) {
+        if (n==43 && di[0].opcode==0x7c054814) {
+            // Unrolled column with eight table reads and strided stores.
+            static const Word body[]={
+                0x7c054814,0x541f3e7e,0x7c1f58ae,0x7fe64814,0x7fc44814,0x7fa84814,
+                0x57ff3e7e,0x553c3e7e,0x7fff58ae,0x7c0a00ae,0x7f7e2814,0x7f5e3014,
+                0x7f3e4014,0x57bd3e7e,0x7d3e2014,0x577b3e7e,0x575a3e7e,0x57393e7e,
+                0x57de3e7e,0x7fbd58ae,0x7feaf8ae,0x7f9c58ae,0x7f6bd8ae,0x7f4bd0ae,
+                0x7f2bc8ae,0x7fcbf0ae,0x30e7fff8,0x7faae8ae,0x7f6ad8ae,0x7f4ad0ae,
+                0x7f2ac8ae,0x7f8ae0ae,0x7fde50ae,0x9f8c0a00,0x9bac0140,0x9bec0280,
+                0x980c03c0,0x9bcc0500,0x9b2c0640,0x2c070008,0x9b4c0780,0x9b6c08c0,
+                0x4bffff54};
+            for (unsigned i=0;i<n;i++) if (di[i].opcode!=body[i]) return None;
+            return Eight;
+        }
         if (n==7 && di[0].opcode==0x88880000) {
             // LBZ / ADDIC / CMPWI / LBZX / ADDIC / STBU / B
             const Word rest[]={0x30e7ffff,0x2c07ffff,0x7ca4f8ae,0x31080001,0x9ca90140,0x4bffffe4};
@@ -280,6 +294,36 @@ struct PPixel {
             return Advance;
         }
         return None;
+    }
+    // Match store order. The first four coordinates are based on r9,
+    // the next four on r9+r4. All reads precede the first guest store.
+    static unsigned colour(unsigned i) {
+        static const unsigned regs[]={28,29,31,0,30,25,26,27};
+        return regs[i];
+    }
+    bool compile_eight() {
+        Word *p=page.begin(80);
+        if (!p) return false;
+        *p++=landing;
+        *p++=0xb9402403; *p++=0xb9401004; // r9 and r4
+        *p++=0x0b040065; // second base
+        for (unsigned i=0;i<8;i++) {
+            unsigned base=i<4?3:5;
+            if (i%4) {
+                static const unsigned delta[]={0,8,6,5};
+                *p++=0xb9400006|(delta[i%4]<<10);
+                *p++=0x0b060007|(base<<5);
+                base=7;
+            }
+            *p++=0x53197c07|(base<<5); // top seven bits
+            *p++=0x38674827; // byte from x1 texture
+            *p++=0x38674847; // byte from x2 palette
+            *p++=0xb9000007|(colour(i)<<10);
+        }
+        *p++=0x0b0400a5; *p++=0xb9002405; // r9 += 2*r4
+        *p++=0xb9401c06; *p++=0x710020c6; *p++=0xb9001c06;
+        *p++=0x1a9f37e0; *p++=ret;
+        return page.seal(p);
     }
     bool compile(unsigned kind) {
         Word *p=page.begin(24);
@@ -330,9 +374,14 @@ struct PPixel {
         return page.seal(p);
     }
     struct State {
-        Word addr[3], values[3], carry, cr, ctr;
+        Word addr[8], values[8], carry, cr, ctr;
+        bool eight=false;
         bool pair=false;
         void commit(uint8_t *host,Word base,bool advance) const {
+            if (eight) {
+                for (unsigned i=0;i<8;i++) host[addr[i]-base]=uint8_t(values[i]);
+                return;
+            }
             if (!advance) {
                 host[addr[0]-base]=uint8_t(values[0]);
                 if (pair) host[addr[1]-base]=uint8_t(values[1]);
@@ -344,6 +393,10 @@ struct PPixel {
             }
         }
         bool matches(const uint8_t *host,Word base,bool advance) const {
+            if (eight) {
+                for (unsigned i=0;i<8;i++) if (host[addr[i]-base]!=values[i]) return false;
+                return true;
+            }
             if (!advance) return host[addr[0]-base]==values[0] &&
                 (!pair || host[addr[1]-base]==values[1]);
             for (unsigned i=0;i<3;i++) {
@@ -363,6 +416,23 @@ struct PPixel {
         };
         bool advance=kind==Advance;
         Word input[2]={};
+        s.eight=kind==Eight;
+        if (s.eight) {
+            if (f[11]<base || f[11]-base<4096 || f[11]-base>size-128 ||
+                f[10]<base || f[10]-base<4096 || f[10]-base>size-256) return false;
+            for (unsigned i=0;i<8;i++) {
+                s.addr[i]=f[12]+2560+320*i;
+                if (!writable(s.addr[i])) return false;
+            }
+            if (page.failed || (!page.code && !compile_eight())) return false;
+            s.carry=reinterpret_cast<Word(*)(Word*,const uint8_t*,const uint8_t*)>
+                (page.code)(f,host+(f[11]-base),host+(f[10]-base));
+            f[12]+=2560;
+            for (unsigned i=0;i<8;i++) s.values[i]=f[colour(i)];
+            Word field=(int32_t(f[7])<8?8u:f[7]==8?2u:4u)|Word(so);
+            s.cr=(s.cr&0x0fffffffu)|(field<<28);
+            return true;
+        }
         s.pair=kind==Pair;
         if (kind==Column || kind==Affine) {
             Word src=f[8];
@@ -396,8 +466,8 @@ struct PPixel {
         } else if (advance) {
             Word ptr=s.addr[0]=f[8], dst=s.addr[1]=f[6], count=s.addr[2]=f[1]+32;
             if (ptr==dst || count==ptr || count==dst) return false;
-            for (Word addr:s.addr)
-                if (!ram_word(host,base,size,addr) || !writable(addr)) return false;
+            for (unsigned i=0;i<3;i++)
+                if (!ram_word(host,base,size,s.addr[i]) || !writable(s.addr[i])) return false;
             Word be;
             memcpy(&be,host+(count-base),4);
             input[0]=__builtin_bswap32(be);

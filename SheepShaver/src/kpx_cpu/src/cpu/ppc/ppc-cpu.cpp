@@ -867,7 +867,7 @@ void powerpc_cpu::execute(uint32 entry)
 					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
 					a64leaf::PPixel::State state{};
 					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
-					bool column=kind==a64leaf::PPixel::Column;
+					bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
 					if (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
 						prefix=bi->size;
@@ -890,7 +890,7 @@ void powerpc_cpu::execute(uint32 entry)
 							xer().set_ca(state.carry);
 							pc()=out;
 						}
-						more_loops+=column || kind==a64leaf::PPixel::Affine;
+						more_loops+=kind==a64leaf::PPixel::Eight;
 						++pixel_loops;
 						render_ops+=prefix;
 						block_ops+=prefix;
