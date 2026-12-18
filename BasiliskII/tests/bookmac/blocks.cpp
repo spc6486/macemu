@@ -13,6 +13,28 @@ int main() {
     for (unsigned op=0;op<65536;op++)
         assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||
                MBlock::post(op) || MBlock::cmp(op) || MBlock::rotate(op) || (op>>8)==0x4a));
+    {
+        MPixel rows, tex;
+        assert(rows.compile(false) && tex.compile(true));
+        for (unsigned i=0;i<65536;i++) {
+            Word f[16]={}, out[2];
+            f[1]=0x12340000|i;
+            Word x=f[4]=rand();
+            auto run=[&](MPixel &k) {
+                return reinterpret_cast<Word(*)(Word*,Word*)>(k.page.code)(f,out);
+            };
+            assert(run(rows)==((i-1)&65535) && f[1]==(0x12340000|((i-1)&65535)));
+            for (unsigned j=0;j<2;j++) {
+                Word pair=x>>(16-16*j);
+                assert(out[j]==((pair>>8&255)*0x01010000u+(pair&255)*0x101u));
+            }
+            assert(f[2]==out[1] && f[4]==x);
+            f[0]=rand(); f[3]=rand(); f[7]=rand();
+            uint64_t sum=uint64_t(f[2])+f[0], ext=uint64_t(x)+f[7]+(sum>>32);
+            run(tex);
+            assert(f[2]==Word(sum) && f[4]==(Word(ext)&f[3]) && out[1]==(ext>>32));
+        }
+    }
     Word f[16]={}, nz;
     for (unsigned cond: {0x66f8,0x6706}) {
         MBlock b;

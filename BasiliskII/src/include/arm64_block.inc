@@ -112,6 +112,96 @@ struct LoopFilter {
         return false;
     }
 };
+// Two DBRA rendering kernels. Match the full instruction stream at
+// every entry. Complete one iteration at a time to retain interrupt exits.
+struct MPixel {
+    Page page;
+    static bool matches(const uint8_t *code,bool texture) {
+        static const uint16_t lookup[]={0x1c31,0x4800,0x14b0,0x6000,0xd480,0xd987,0xd5cb,0xc883,0x51c9,0xffee};
+        static const uint16_t double_row[]={0x2818,
+            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
+            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
+            0x51c9,0xffd0};
+        const uint16_t *words=texture?lookup:double_row;
+        for (unsigned i=0;i<(texture?10u:25u);++i) {
+            uint16_t raw;
+            memcpy(&raw,code+2*i,2);
+            if (__builtin_bswap16(raw)!=words[i]) return false;
+        }
+        return true;
+    }
+    bool compile(bool texture) {
+        Word *p=page.begin(48);
+        if (!p) return false;
+        *p++=landing;
+        if (texture) {
+            // ADD.L D0,D2 / ADDX.L D7,D4 / AND.L D3,D4. Preserve X.
+            *p++=0xb9400803; *p++=0xb9401004;
+            *p++=0xb9400005; *p++=0xb9401c06; *p++=0xb9400c07;
+            *p++=0x2b050063; *p++=0x3a060084; *p++=0x1a9f37e5;
+            *p++=0x0a070084; *p++=0xb9000803; *p++=0xb9001004;
+            *p++=0xb9000425;
+        } else {
+            // Rotate bytes from D4 into D2, duplicating each pixel.
+            *p++=0xb9400803; *p++=0xb9401004;
+            for (unsigned half=0;half<2;half++) {
+                for (unsigned byte=0;byte<2;byte++) {
+                    *p++=0x13846084; // rol w4,#8
+                    if (half || byte) *p++=0x13836063;
+                    *p++=0x33001c83; // replace low byte
+                    *p++=0x13836063;
+                    *p++=0x33001c83;
+                }
+                *p++=half?0xb9000423:0xb9000023;
+            }
+            *p++=0xb9000803;
+        }
+        // DBRA updates only the low word of D1 and leaves flags alone.
+        *p++=0xb9400403; *p++=0x51000463; *p++=0x79000803;
+        *p++=0x53003c60; *p++=ret;
+        return page.seal(p);
+    }
+    struct Result { Word data[2], nz, x, delta; };
+    bool run(bool texture,Word *f,const uint8_t *ram,Word base,Word size,Word pc,Result &r,
+             Word frame=0,Word length=0) {
+        unsigned bytes=texture?20:50;
+        if (!ram || size<4096+bytes || pc-base>size-bytes ||
+            !matches(ram+(pc-base),texture)) return false;
+        auto valid=[&](Word addr,unsigned width) {
+            return addr-base>=4096 && addr-base<=size-width && addr>=base &&
+                   addr<=~Word(0)-(width-1);
+        };
+        auto output=[&](Word addr,unsigned width) {
+            bool video=frame && addr>=frame && length>=width && addr-frame<=length-width &&
+                       addr<=~Word(0)-(width-1);
+            return (valid(addr,width) || video) && (addr>=pc ? addr-pc>=bytes : pc-addr>=width);
+        };
+        Word value;
+        if (texture) {
+            Word index=f[9]+f[4];
+            if (!valid(index,1) || !output(f[10],1)) return false;
+            value=(f[6]&~255u)|ram[index-base];
+            Word src=f[8]+Word(int16_t(value));
+            if (!valid(src,1)) return false;
+            r.data[0]=ram[src-base];
+        } else {
+            if (((f[8]|f[9]|f[10])&1) || !valid(f[8],4) ||
+                !output(f[9],8) || !output(f[10],8) ||
+                (f[9]<f[10]?f[10]-f[9]:f[9]-f[10])<8) return false;
+            memcpy(&value,ram+(f[8]-base),4);
+            value=__builtin_bswap32(value);
+        }
+        if (page.failed || (!page.code && !compile(texture))) return false;
+        if (texture) { f[6]=value; f[10]+=f[11]; }
+        else { f[4]=value; f[8]+=4; f[9]+=8; f[10]+=8; }
+        Word low=reinterpret_cast<Word(*)(Word*,Word*)>(page.code)(f,r.data);
+        r.delta=low==65535?bytes:0;
+        r.nz=texture?f[4]:f[2];
+        if (texture) r.x=r.data[1];
+        return true;
+    }
+};
+
 struct MBlock {
     Cost cost;
     static constexpr unsigned limit=10;

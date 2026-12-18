@@ -57,7 +57,8 @@ static void profile_guest(unsigned key, unsigned family)
 }
 #endif
 #ifdef MACEMU_ARM64_LEAF
-unsigned long trace_extensions, branch_fast, forwarded, fast_hits;
+#include "video.h"
+unsigned long pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1642,6 +1643,62 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
+	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31) &&
+		a64leaf::multi_enabled() && !regs.spcflags && !regs.t0 && !regs.t1 &&
+		emulated_ticks<65512 && CPUType>=2) {
+		static thread_local auto pixels=a64leaf::mode();
+		static thread_local a64leaf::MPixel kernels[2];
+		bool texture=cft_map(opcode)==0x1c31;
+		if (pixels==a64leaf::Native || pixels==a64leaf::Verify) {
+			bool verify=pixels==a64leaf::Verify;
+			uint32 shadow[16], *file=regs.regs;
+			if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+			uint32 row=regs.regs[9], dst=regs.regs[10];
+			a64leaf::MPixel::Result r{};
+			r.x=GET_XFLG();
+			// Display modes may change between iterations. Never retain a
+			// framebuffer pointer. Only permit writes to the live scanout.
+			uint32 frame=0, length=0;
+			if (!texture && !VideoMonitors.empty()) {
+				auto *display=VideoMonitors.front();
+				const auto &v=display->get_current_mode();
+				frame=display->get_mac_frame_base();
+				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
+			}
+			if (kernels[texture].run(texture,file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,frame,length)) {
+				unsigned count=texture?7:24;
+				if (verify) {
+					for (unsigned i=0;i<count;i++) {
+						unsigned raw=cft_map(ReadMacInt16(m68k_getpc()));
+						(*cpufunctbl[raw])(raw);
+					}
+					bool ok=true;
+					if (texture) ok=ReadMacInt8(dst)==r.data[0];
+					else for (unsigned i=0;i<2;i++)
+						ok &= ReadMacInt32(row+4*i)==r.data[i] && ReadMacInt32(dst+4*i)==r.data[i];
+					if (!ok || memcmp(file,regs.regs,sizeof shadow) || pc+r.delta!=m68k_getpc() ||
+						GET_XFLG()!=r.x || GET_NFLG()!=(r.nz>>31) || GET_ZFLG()!=(!r.nz) ||
+						GET_CFLG() || GET_VFLG()) { ++block_errors; pixels=a64leaf::Off; }
+				} else {
+					if (texture) WriteMacInt8(dst,r.data[0]);
+					else for (unsigned i=0;i<2;i++) {
+						WriteMacInt32(row+4*i,r.data[i]);
+						WriteMacInt32(dst+4*i,r.data[i]);
+					}
+					SET_XFLG(r.x); SET_NFLG(r.nz>>31); SET_ZFLG(!r.nz);
+					SET_VFLG(0); SET_CFLG(0);
+					m68k_setpc(pc+r.delta);
+				}
+				++pixel_loops;
+				block_ops+=count;
+				emulated_ticks+=count-1;
+#ifdef MACEMU_COUNT_GUEST
+				guest_executed+=count-1;
+#endif
+				goto block_done;
+			}
+		}
+	}
 	// Check the opcode class once before touching the block cache.
 	if (a64leaf::MBlock::entry(cft_map(opcode))) {
 		static thread_local auto mode = a64leaf::mode();
