@@ -62,6 +62,22 @@ static uint32 MakeExecutableTvec;
  *  Execute EMUL_OP opcode (called by 68k emulator)
  */
 
+// Claim exactly one pending source. Requests raised after this
+// operation remain queued, even if another thread sets the same bit.
+static inline bool take_pending_irq(uint32 flag)
+{
+#if defined(__linux__) && defined(__aarch64__)
+	if (!(__atomic_load_n(&InterruptFlags, __ATOMIC_ACQUIRE) & flag))
+		return false;
+	return (__atomic_fetch_and(&InterruptFlags, ~flag, __ATOMIC_ACQ_REL) & flag) != 0;
+#else
+	if (!(InterruptFlags & flag))
+		return false;
+	ClearInterruptFlag(flag);
+	return true;
+#endif
+}
+
 void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 {
 	D(bug("EmulOp %04x at %08x\n", selector, pc));
@@ -328,8 +344,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			WriteMacInt16(ReadMacInt32(KernelDataAddr + 0x67c), 0);	// Clear interrupt
 			r->d[0] = 0;
 			if (HasMacStarted()) {
-				if (InterruptFlags & INTFLAG_VIA) {
-					ClearInterruptFlag(INTFLAG_VIA);
+				if (take_pending_irq(INTFLAG_VIA)) {
 #if !PRECISE_TIMING
 					TimerInterrupt();
 #endif
@@ -345,24 +360,19 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 
 					r->d[0] = 1;		// Flag: 68k interrupt routine executes VBLTasks etc.
 				}
-				if (InterruptFlags & INTFLAG_SERIAL) {
-					ClearInterruptFlag(INTFLAG_SERIAL);
+				if (take_pending_irq(INTFLAG_SERIAL)) {
 					SerialInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_ETHER) {
-					ClearInterruptFlag(INTFLAG_ETHER);
+				if (take_pending_irq(INTFLAG_ETHER)) {
 					ExecuteNative(NATIVE_ETHER_IRQ);
 				}
-				if (InterruptFlags & INTFLAG_TIMER) {
-					ClearInterruptFlag(INTFLAG_TIMER);
+				if (take_pending_irq(INTFLAG_TIMER)) {
 					TimerInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_AUDIO) {
-					ClearInterruptFlag(INTFLAG_AUDIO);
+				if (take_pending_irq(INTFLAG_AUDIO)) {
 					AudioInterrupt();
 				}
-				if (InterruptFlags & INTFLAG_ADB) {
-					ClearInterruptFlag(INTFLAG_ADB);
+				if (take_pending_irq(INTFLAG_ADB)) {
 					ADBInterrupt();
 				}
 			} else

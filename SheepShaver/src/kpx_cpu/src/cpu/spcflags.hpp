@@ -46,6 +46,23 @@ public:
 	void init()
 		{ mask = 0; lock = SPIN_LOCK_UNLOCKED; }
 
+#if defined(__linux__) && defined(__aarch64__)
+	// Unix spin_lock is a no-op on AArch64. A concurrent interrupt
+	// must never erase or resurrect the CPU thread's EXEC_RETURN.
+	// Keep the raw word and layout for the register file and monitor.
+	uint32 get() const
+		{ return __atomic_load_n(&mask, __ATOMIC_ACQUIRE); }
+	bool empty() const
+		{ return get() == 0; }
+	bool test(uint32 v) const
+		{ return (get() & v) != 0; }
+	void init(uint32 v)
+		{ __atomic_store_n(&mask, v, __ATOMIC_RELEASE); }
+	void set(uint32 v)
+		{ __atomic_fetch_or(&mask, v, __ATOMIC_ACQ_REL); }
+	void clear(uint32 v)
+		{ __atomic_fetch_and(&mask, ~v, __ATOMIC_ACQ_REL); }
+#else
 	bool empty() const
 		{ return (mask == 0); }
 
@@ -63,6 +80,7 @@ public:
 
 	void clear(uint32 v)
 		{ spin_lock(&lock); mask &= ~v; spin_unlock(&lock); }
+#endif
 };
 
 #endif /* SPCFLAGS_H */
