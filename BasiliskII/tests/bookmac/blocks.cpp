@@ -197,6 +197,42 @@ int main() {
             v[12]=v[5]+8;
             assert(!packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
         }
+        {
+            // Alternate the row destinations on one state. Neither a
+            // display mapping nor page permissions survive a new check.
+            PPixel::State packed{};
+            uint8_t screen[16]={};
+            packed.frame=32768; packed.length=16; packed.display=screen;
+            auto attempt=[&](Word top,Word scratch,Word bottom,Word decoded) {
+                Word v[32]={};
+                v[3]=4092; v[5]=top-8; v[12]=scratch; v[31]=bottom-8;
+                packed.ctr=1;
+                packed.previous=0x0102030405060708ULL;
+                Word original[32];
+                memcpy(original,v,sizeof v);
+                if (!packing.run(PPixel::Pack,v,mem,0,sizeof mem,&decoded,packed,false)) {
+                    assert(packed.ctr==1 && !memcmp(original,v,sizeof v));
+                    return false;
+                }
+                packed.commit(mem,0,false);
+                assert(packed.matches(mem,0,false));
+                return true;
+            };
+            assert(attempt(32768,8192,24568,0));
+            assert(screen[7]==8 && mem[24568]==1);
+            assert(attempt(4096,8192,32776,0));
+            assert(mem[4103]==8 && screen[8]==1);
+            assert(attempt(4096,8192,4096,0));
+            assert(!attempt(4096,4096,16384,0));
+            assert(!attempt(4096,8192,8192,0));
+            assert(!attempt(4096,32776,16384,0));
+            assert(!attempt(4096,8192,32784,0));
+            assert(!attempt(4096,8192,24576,0));
+            assert(!attempt(4096,8192,32769,0));
+            assert(!attempt(4088,8192,16384,0));
+            for (unsigned page:{1u,2u,8u})
+                assert(!attempt(4096,8192,32768,1u<<page));
+        }
         for (unsigned i=0;i<16384;i++) {
             Word v[32]={};
             v[3]=4092; v[5]=16000; v[12]=16128; v[31]=16384;

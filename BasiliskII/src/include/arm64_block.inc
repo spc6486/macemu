@@ -420,14 +420,18 @@ struct PPixel {
         uint64_t payload(unsigned i) const {
             return __builtin_bswap64(i==1?result:previous);
         }
+        // Resolved anew for each packed pair. The verifier independently
+        // resolves each guest address when comparing interpreter output.
+        bool top_video, bottom_video;
         bool pair=false;
         void commit(uint8_t *host,Word base,bool advance) const {
             if (packed) {
-                for (unsigned i=0;i<3;i++) {
-                    uint64_t be=payload(i);
-                    uint8_t *out=on_screen(addr[i]) ? display+(addr[i]-frame) : host+(addr[i]-base);
-                    memcpy(out,&be,8);
-                }
+                uint8_t *top=top_video ? display+(addr[0]-frame) : host+(addr[0]-base);
+                uint8_t *bottom=bottom_video ? display+(addr[2]-frame) : host+(addr[2]-base);
+                uint64_t row=__builtin_bswap64(previous), scratch=__builtin_bswap64(result);
+                memcpy(top,&row,8);
+                memcpy(host+(addr[1]-base),&scratch,8);
+                memcpy(bottom,&row,8);
                 return;
             }
             if (eight) {
@@ -483,14 +487,17 @@ struct PPixel {
             // STFDU, scratch STW pair, STFDU, LFD. The scratch
             // resource must be independent of both output rows.
             s.addr[0]=f[5]+8; s.addr[1]=f[12]; s.addr[2]=f[31]+8;
-            for (unsigned i=0;i<3;i++) {
-                Word addr=s.addr[i];
-                if ((addr&7) || (i!=1 && addr==s.addr[1]) ||
-                    (decoded[addr>>17]&(1u<<((addr>>12)&31)))) return false;
-                if (s.on_screen(addr)) {
-                    if (i==1) return false; // scratch must be ordinary RAM
-                } else if (!writable(addr) || addr-base>size-8) return false;
-            }
+            // Aligned eight-byte stores never straddle a guest page.
+            if (((s.addr[0]|s.addr[1]|s.addr[2])&7) ||
+                s.addr[0]==s.addr[1] || s.addr[2]==s.addr[1]) return false;
+            auto checked=[&](Word addr,bool video) {
+                if (!video && (addr<base || addr-base<4096 || addr-base>size-8)) return false;
+                return !(decoded[addr>>17]&(1u<<((addr>>12)&31)));
+            };
+            s.top_video=s.on_screen(s.addr[0]);
+            s.bottom_video=s.on_screen(s.addr[2]);
+            if (s.on_screen(s.addr[1]) || !checked(s.addr[1],false) ||
+                !checked(s.addr[0],s.top_video) || !checked(s.addr[2],s.bottom_video)) return false;
             if (page.failed || (!page.code && !compile_pack())) return false;
             s.result=reinterpret_cast<uint64_t(*)(Word*,const uint8_t*)>(page.code)(f,src);
             f[3]+=4; f[5]+=8; f[31]+=8;
