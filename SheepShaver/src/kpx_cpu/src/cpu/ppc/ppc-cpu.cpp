@@ -866,7 +866,7 @@ void powerpc_cpu::execute(uint32 entry)
 					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
 					uint32 shadow[32], *file=regs().gpr;
 					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
-					a64leaf::PPixel::State state{};
+					a64leaf::PPixel::State state;
 					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
 					if (kind==a64leaf::PPixel::Pack) {
 						memcpy(&state.previous,regs().fpr,8);
@@ -880,7 +880,10 @@ void powerpc_cpu::execute(uint32 entry)
 						}
 					}
 					bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
-					if (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+					// Only repeat complete self-edges. Each iteration validates
+					// new addresses and commits before polling for interrupts.
+					unsigned laps=0;
+					while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
 						prefix=bi->size;
 						bool again=advance?file[0]!=0:state.ctr!=0;
@@ -909,6 +912,16 @@ void powerpc_cpu::execute(uint32 entry)
 						render_ops+=prefix;
 						block_ops+=prefix;
 						++conditional_ops;
+						if (laps) {
+							++pixel_candidates;
+							chained_ops+=prefix;
+#ifdef MACEMU_COUNT_GUEST
+							guest_executed+=prefix;
+#endif
+						}
+						if (++laps==8 || column || !again || !spcflags().empty() ||
+							(verify && mode==a64leaf::Off)) break;
+						if (state.packed) state.previous=state.result;
 					}
 				} else if (expanded && (bi->probes&1) && !is_logging()) {
 					static thread_local a64leaf::TransferBlock transfers[256];
