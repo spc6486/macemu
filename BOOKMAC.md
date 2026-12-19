@@ -440,23 +440,32 @@ linked modes. Interrupts can legitimately force an ordinary dispatch.
 
 Use the Linux ARM64 experimental branch, disposable disks and the
 multi-block settings above. Start a new process for each selection.
-The rendering paths require MACEMU_MULTI_BLOCK=1 and either
-MACEMU_ARM64_LEAF=1 or MACEMU_ARM64_LEAF=verify.
+Set MACEMU_MULTI_BLOCK=1 and MACEMU_ARM64_LEAF=pixels to bypass
+general block translation and translate only the selected rendering
+loops. Use MACEMU_ARM64_LEAF=verify for interpreter comparisons or
+MACEMU_ARM64_LEAF=1 to include the general block translator.
+The default remains off.
 
 | MACEMU_PIXEL_LOOPS | Selection |
 | --- | --- |
-| unset or 0 | Previous multi-block paths |
-| control | Count all recognized loop entries and use existing execution paths |
-| 1 | Enable the indexed 68K texture loop and both PPC texture variants |
-| all | Also enable 68K doubled rows and the PPC word-store loop |
+| unset or 0 | No rendering kernels |
+| control | Count recognized candidates without running the kernels |
+| 1 | 68K indexed textures and doubled rows, PPC texture steps, palette columns, affine steps and packed display rows |
+| all | Also enable 68K masked columns, PPC paired stores and the PPC word-store loop |
 
-Each translation handles one iteration. The 68K path checks the whole
-opcode sequence before dispatch and bounds destination spans against
-guest RAM or the current display. PPC checks the decoded sequence at
-creation and rejects writes to pages containing decoded instructions.
-The PPC word loop also rejects aliased destinations. The verifier runs
-the interpreter on live state and compares registers, branch destination,
-flags and output bytes to staged results. Track pixel_candidates,
-pixel_loops and block_errors over the same interval. Use the control
-selection for paired comparisons. Unrecognized instructions and failed
-guards use existing emulation paths.
+Use all for the selective configuration measured in the latest trials.
+For the interpreter baseline set MACEMU_ARM64_LEAF=0 and
+MACEMU_MULTI_BLOCK=0. Keep the binary, game recording, governor,
+frequency ceiling, display mode, brightness and audio device identical.
+
+The 68K path checks the complete opcode sequence on entry. It checks
+memory on each iteration and excludes writes to the matched code.
+PPC classifies decoded sequences and rejects writes to decoded pages.
+Display writes use the current video mode and bounded spans. The PPC
+packing loop keeps its scratch word pair separate from the output rows.
+Self-loops retire at most eight iterations per batch, testing pending
+interrupts between iterations. The verifier runs the interpreter on live
+state and checks the staged outputs, modified registers and branch exit.
+Track pixel_candidates, pixel_loops and block_errors. more_loops counts
+masked columns on Basilisk II and packed row iterations on SheepShaver.
+Unmatched code and failed guards fall back to existing paths.

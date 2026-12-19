@@ -735,3 +735,82 @@ The Basilisk II Duke verifier session logged two recovered audio
 episodes (10 and 1 underruns). No sampled second showed an active
 underrun. The native texture run of Duke logged none. The cause of
 the intermittent audio events remains unresolved.
+
+### Guest display cadence and selective ARM64 execution, 18 December 2026
+
+The 68K doubling loop finishes rows sooner, leaving fewer partial
+updates for the periodic SDL scan. In a 35-second Doom II comparison,
+SDL presentations fell from 26.07 to 21.25 per second, yet the median
+rate of changes in the display copy rose from 10.71 to 15.59 per second.
+The guest buffer itself changed at 10.68 and 15.56 respectively. The
+95th percentile SDL interval was 81.87 and 79.17 ms. Counting SDL calls
+alone misclassified this as a game slowdown. NEON ZIP1 and bounded
+DBRA re-entry achieved 15.99 visible updates/s in the next trial.
+
+BookMac used a 1 GHz ceiling, ondemand governor, fixed brightness,
+disposable 7.5.5 guest disks, HDMI audio and no VNC client. During
+active gameplay a sampler read seven 320-byte horizontal strips at
+x=160 and y=90,140,175,210,245,285,325 in the 640x480 indexed buffer
+and the SDL damage tracker's copy, sleeping 4 ms between scans. Count
+changes at least 12 ms apart on each strip and take the median across
+strips. The first observation counts once. This estimates visible
+motion. A static strip can miss a frame, a partially updated strip can
+count twice, and the copy is sampled before physical scanout. No
+engine-internal frame counter was available.
+
+#### Paired game results
+
+Two 32-second runs per configuration, repeated in reverse order.
+Screenshots were taken before and after each window. The control
+disables translation in the same experimental executable. The selective
+JIT uses pixels with all kernels. Values are arithmetic means of the two
+window results, rounded from the logged readings. Power is system
+output power on AC with valid telemetry and no battery charging.
+
+| Game | Interpreter updates/s | Selective updates/s | Interpreter W | Selective W |
+| --- | ---: | ---: | ---: | ---: |
+| Basilisk II Doom II | 16.04 | 20.10 | 8.53 | 8.55 |
+| Basilisk II Duke 3D | 15.95 | 17.96 | 8.60 | 8.58 |
+| SheepShaver Doom II | 23.69 | 24.74 | 8.52 | 8.55 |
+| SheepShaver Duke 3D | 25.83 | 28.17 | 8.57 | 8.73 |
+
+A 1.93 s presentation gap, 36 timer retries and an audio recovery affected
+the first Basilisk II Doom interpreter run. The matching JIT run had
+two retries and a recovered underrun. Both are included above.
+In the second pair neither retried. The display-copy rates were 16.43
+and 20.14 updates/s, a 22.6% gain. The JIT still issued fewer SDL calls
+(26.05 vs 27.86/s), with 95th percentile intervals of 66.59 vs 66.93 ms.
+All 16 windows reported zero block mismatches and no active throttle at
+the end. The repeated SheepShaver Duke tests avoided the earlier 766 ms
+gap, with maximum JIT presentation intervals of 206 and 221 ms. The
+cause of the original pause remains uncertain. Small differences in
+watts varied between runs. These trials show higher visible throughput
+without consistent absolute power savings.
+
+#### Development measurements
+
+Each entry below is a single sample. Durations, screen capture overhead
+and demo phases varied. Compare within a stage.
+
+* Full block translation was costly. In 40-second Duke trials both
+  Basilisk II and SheepShaver trailed their interpreters (13.79 vs
+  15.92 and 22.66 vs 25.59 display changes/s). Selective translation
+  with the extra texture loops reached 17.59 and 26.21 respectively.
+* Adding masked 68K columns initially reduced Duke to 14.02 changes/s
+  at 8.61 W with general translation. Bounded re-entry recovered 14.71
+  at 8.64 W. The latter verification run exercised 6,556,678 masked
+  iterations without a mismatch.
+* Paired PPC stores checked 7,046,033 iterations. The affine loop
+  executed during Duke startup but had zero hits during the sampled
+  demo. The PPC eight-pixel column verified 2,938,442 iterations.
+  SheepShaver Doom improved from 20.11 to 21.01 changes/s in adjacent
+  selective trials at 8.76 and 8.49 W.
+* PPC packing initially rejected all display addresses outside RAM.
+  After validating live display spans, Duke exercised 20,104,884
+  packed iterations in 40 seconds. Bounded re-entry raised the sampled
+  update rate from 25.99 to 27.36 at 8.79 and 8.95 W. A separate
+  verifier run checked 9,771,474 packed iterations.
+
+The JIT remains experimental. These results do not establish performance
+at the normal CPU ceiling, reliability over long sessions, or compatibility
+with arbitrary applications.
