@@ -14,6 +14,31 @@ int main() {
         assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||
                MBlock::post(op) || MBlock::cmp(op) || MBlock::rotate(op) || (op>>8)==0x4a));
     {
+        // Match unaligned code at the very end of a RAM span. Any
+        // change, even in the last branch operand, must force fallback.
+        auto check_code=[](const uint16_t *ops,unsigned words,bool texture,bool masked) {
+            uint8_t bytes[51]={};
+            for (unsigned i=0;i<words;i++) {
+                bytes[2*i+1]=ops[i]>>8;
+                bytes[2*i+2]=uint8_t(ops[i]);
+            }
+            assert(MPixel::matches(bytes+1,texture,masked));
+            for (unsigned i=1;i<=2*words;i++) {
+                bytes[i]^=1;
+                assert(!MPixel::matches(bytes+1,texture,masked));
+                bytes[i]^=1;
+            }
+        };
+        static const uint16_t column[]={0x2a02,0xe8ad,0x1c31,0x5800,0xbc3c,0xffff,0x6704,
+                                       0x14b0,0x6000,0xd5c3,0xd480,0x51c9,0xffe8};
+        check_code(column,13,true,true);
+        static const uint16_t lookup[]={0x1c31,0x4800,0x14b0,0x6000,0xd480,0xd987,0xd5cb,0xc883,0x51c9,0xffee};
+        check_code(lookup,10,true,false);
+        static const uint16_t double_row[]={0x2818,
+            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
+            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
+            0x51c9,0xffd0};
+        check_code(double_row,25,false,false);
         MPixel rows, tex, mask;
         assert(mask.compile(true,true));
         assert(rows.compile(false) && tex.compile(true));
@@ -30,6 +55,15 @@ int main() {
                 assert(out[j]==((pair>>8&255)*0x01010000u+(pair&255)*0x101u));
             }
             assert(f[2]==out[1] && f[4]==x);
+            MPixel::Result r{};
+            memcpy(r.data,out,sizeof out);
+            uint8_t span[22]={};
+            r.store_rows(span+2,span+12);
+            for (unsigned j=0;j<8;j++) {
+                uint8_t expected=uint8_t(x>>(24-(j/2)*8));
+                assert(span[2+j]==expected && span[12+j]==expected);
+            }
+            assert(!span[1] && !span[10] && !span[11] && !span[20]);
             f[0]=rand(); f[3]=rand(); f[7]=rand();
             uint64_t sum=uint64_t(f[2])+f[0], ext=uint64_t(x)+f[7]+(sum>>32);
             run(tex);
@@ -163,6 +197,21 @@ int main() {
             v[12]=v[5]+8;
             assert(!packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
         }
+        for (unsigned i=0;i<16384;i++) {
+            Word v[32]={};
+            v[3]=4092; v[5]=16000; v[12]=16128; v[31]=16384;
+            uint64_t doubled=0;
+            Word x=rand();
+            for (unsigned j=0;j<4;j++) {
+                uint8_t b=mem[4096+j]=uint8_t(x>>(24-8*j));
+                doubled=(doubled<<16)|Word(b)*257u;
+            }
+            PPixel::State pack{};
+            pack.ctr=1;
+            assert(packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,pack,false));
+            assert(v[10]==x && v[0]==doubled>>32 && v[11]==Word(doubled));
+            assert(pack.result==doubled && !pack.ctr);
+        }
         PPixel eight;
         for (unsigned n=0;n<10000;n++) {
             Word v[32]={}, expected[8];
@@ -178,6 +227,26 @@ int main() {
             assert(v[12]==17560);
             s.commit(mem,0,false);
             for (unsigned j=0;j<8;j++) assert(mem[17560+320*j]==expected[j]);
+        }
+        {
+            Word v[32]={};
+            v[11]=4096; v[10]=8192;
+            auto column=[&](Word first,Word decoded) {
+                v[12]=first-2560;
+                Word before[32];
+                memcpy(before,v,sizeof v);
+                bool ok=eight.run(PPixel::Eight,v,mem,0,sizeof mem,&decoded,s,false);
+                if (!ok) assert(!memcmp(before,v,sizeof v));
+                return ok;
+            };
+            assert(!column(16383,1u<<3));
+            assert(!column(16383,1u<<4));
+            assert(column(16383,1u<<5));
+            assert(!column(4095,0));
+            assert(column(4096,0));
+            assert(column(sizeof mem-2241,0));
+            assert(!column(sizeof mem-2240,0));
+            assert(!column(0xfffffff0u,0));
         }
         PPixel col,affine;
         regs[8]=8192; regs[9]=17680; regs[31]=4096; regs[7]=0;

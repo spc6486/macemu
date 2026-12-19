@@ -1686,10 +1686,7 @@ void m68k_do_execute (void)
 						GET_CFLG()!=r.carry || GET_VFLG()!=r.overflow) { ++block_errors; pixels=a64leaf::Off; }
 				} else {
 					if (texture) { if (!r.skip) WriteMacInt8(dst,r.data[0]); }
-					else for (unsigned i=0;i<2;i++) {
-						WriteMacInt32(row+4*i,r.data[i]);
-						WriteMacInt32(dst+4*i,r.data[i]);
-					}
+					else r.store_rows(Mac2HostAddr(row),Mac2HostAddr(dst));
 					SET_XFLG(r.x); SET_NFLG(r.nz>>31); SET_ZFLG(!r.nz);
 					SET_VFLG(r.overflow); SET_CFLG(r.carry);
 					m68k_setpc(pc+r.delta);

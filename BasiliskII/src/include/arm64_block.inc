@@ -141,20 +141,24 @@ struct MPixel {
     static bool matches(const uint8_t *code,bool texture,bool masked=false) {
         // LSR.L D4,D5 indexes the texture. A transparent texel skips
         // the palette load and store, but still advances the column.
-        static const uint16_t column[]={0x2a02,0xe8ad,0x1c31,0x5800,0xbc3c,0xffff,0x6704,
-                                       0x14b0,0x6000,0xd5c3,0xd480,0x51c9,0xffe8};
-        static const uint16_t lookup[]={0x1c31,0x4800,0x14b0,0x6000,0xd480,0xd987,0xd5cb,0xc883,0x51c9,0xffee};
-        static const uint16_t double_row[]={0x2818,
-            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
-            0xe19c,0x1404,0xe19a,0x1404,0xe19a,0xe19c,0x1404,0xe19a,0x1404,0x22c2,0x24c2,
-            0x51c9,0xffd0};
-        const uint16_t *words=masked?column:texture?lookup:double_row;
-        for (unsigned i=0;i<(masked?13u:texture?10u:25u);++i) {
-            uint16_t raw;
-            memcpy(&raw,code+2*i,2);
-            if (__builtin_bswap16(raw)!=words[i]) return false;
-        }
-        return true;
+        // Compare fixed-size guest byte strings, including extension
+        // words and branch displacements. The caller bounds the read.
+        static const uint8_t column[]={
+            0x2a,0x02, 0xe8,0xad, 0x1c,0x31, 0x58,0x00, 0xbc,0x3c,
+            0xff,0xff, 0x67,0x04, 0x14,0xb0, 0x60,0x00, 0xd5,0xc3,
+            0xd4,0x80, 0x51,0xc9, 0xff,0xe8};
+        static const uint8_t lookup[]={
+            0x1c,0x31, 0x48,0x00, 0x14,0xb0, 0x60,0x00, 0xd4,0x80,
+            0xd9,0x87, 0xd5,0xcb, 0xc8,0x83, 0x51,0xc9, 0xff,0xee};
+        static const uint8_t double_row[]={
+            0x28,0x18, 0xe1,0x9c, 0x14,0x04, 0xe1,0x9a, 0x14,0x04,
+            0xe1,0x9a, 0xe1,0x9c, 0x14,0x04, 0xe1,0x9a, 0x14,0x04,
+            0x22,0xc2, 0x24,0xc2, 0xe1,0x9c, 0x14,0x04, 0xe1,0x9a,
+            0x14,0x04, 0xe1,0x9a, 0xe1,0x9c, 0x14,0x04, 0xe1,0x9a,
+            0x14,0x04, 0x22,0xc2, 0x24,0xc2, 0x51,0xc9, 0xff,0xd0};
+        if (masked) return memcmp(code,column,sizeof column)==0;
+        if (texture) return memcmp(code,lookup,sizeof lookup)==0;
+        return memcmp(code,double_row,sizeof double_row)==0;
     }
     bool compile(bool texture,bool masked=false) {
         Word *p=page.begin(48);
@@ -188,7 +192,15 @@ struct MPixel {
         *p++=0x53003c60; *p++=ret;
         return page.seal(p);
     }
-    struct Result { Word data[2], nz, x, delta, carry, overflow; bool skip; };
+    struct Result {
+        Word data[2], nz, x, delta, carry, overflow;
+        bool skip;
+        void store_rows(uint8_t *top,uint8_t *bottom) const {
+            uint64_t pixels=__builtin_bswap64((uint64_t(data[0])<<32)|data[1]);
+            memcpy(top,&pixels,8);
+            memcpy(bottom,&pixels,8);
+        }
+    };
     bool run(bool texture,Word *f,const uint8_t *ram,Word base,Word size,Word pc,Result &r,
              Word frame,Word length,unsigned long &candidates,bool masked=false,bool repeat=false) {
         unsigned bytes=masked?26:texture?20:50;
@@ -314,10 +326,12 @@ struct PPixel {
         Word *p=page.begin(12);
         if (!p) return false;
         *p++=landing;
-        *p++=0xbd400020; *p++=0x0e003800; // ldr s0 / zip1
+        // X1 points to the checked big-endian source, not a stack copy.
+        *p++=0xb9400025; *p++=0x5ac008a5; // ldr w5,[x1] / rev w5,w5
+        *p++=0x1e2700a0; *p++=0x0e003800; // fmov s0,w5 / zip1
         *p++=0x0e0c3c03; *p++=0x0e043c04;
         *p++=0xb9000003; *p++=0xb9002c04; // r0 and r11
-        *p++=0xb9400025; *p++=0xb9002805; // r10
+        *p++=0xb9002805; // r10
         *p++=0x9e660000; *p++=ret;
         return page.seal(p);
     }
@@ -478,10 +492,7 @@ struct PPixel {
                 } else if (!writable(addr) || addr-base>size-8) return false;
             }
             if (page.failed || (!page.code && !compile_pack())) return false;
-            Word raw;
-            memcpy(&raw,src,4);
-            Word input=__builtin_bswap32(raw);
-            s.result=reinterpret_cast<uint64_t(*)(Word*,const Word*)>(page.code)(f,&input);
+            s.result=reinterpret_cast<uint64_t(*)(Word*,const uint8_t*)>(page.code)(f,src);
             f[3]+=4; f[5]+=8; f[31]+=8;
             --s.ctr;
             return true;
@@ -490,10 +501,11 @@ struct PPixel {
         if (s.eight) {
             if (f[11]<base || f[11]-base<4096 || f[11]-base>size-128 ||
                 f[10]<base || f[10]-base<4096 || f[10]-base>size-256) return false;
-            for (unsigned i=0;i<8;i++) {
-                s.addr[i]=f[12]+2560+320*i;
-                if (!writable(s.addr[i])) return false;
-            }
+            // The 2241-byte span touches at most two 4 KiB guest pages.
+            // RAM is contiguous, so checking both ends covers every store.
+            Word first=f[12]+2560, last=first+7*320;
+            if (last<first || !writable(first) || !writable(last)) return false;
+            for (unsigned i=0;i<8;i++) s.addr[i]=first+320*i;
             if (page.failed || (!page.code && !compile_eight())) return false;
             s.carry=reinterpret_cast<Word(*)(Word*,const uint8_t*,const uint8_t*)>
                 (page.code)(f,host+(f[11]-base),host+(f[10]-base));
