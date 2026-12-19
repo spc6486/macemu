@@ -1,5 +1,8 @@
 # BookMac ARM64 review · 15 December 2026
 
+See the [normal-frequency tests on 18–19 December](#normal-frequency-tests)
+for the latest results on the experimental branch.
+
 **Keep the production emulators.** The experimental path passed the
 selected correctness checks. It did not deliver a repeatable throughput
 or energy advantage. The results below apply to source f37594e7 on
@@ -814,3 +817,105 @@ and demo phases varied. Compare within a stage.
 The JIT remains experimental. These results do not establish performance
 at the normal CPU ceiling, reliability over long sessions, or compatibility
 with arbitrary applications.
+
+## Normal-frequency tests
+
+**18–19 December 2026 · Keep the JIT experimental.** Duke 3D benefited
+from selective translation. Basilisk II lost display updates in Doom II
+and used more power. The data do not support enabling the JIT by default.
+
+The source under test was `f2d18e1a` on `arm64-jit`. Each emulator ran
+on its own disposable System 7.5.5 copy. The games disk was read-only.
+The normal `ondemand` policy allowed 600 MHz to 2.4 GHz. The governor
+varied the actual clock. Tests used the same 640 × 480 guest mode,
+display brightness and 10% HDMI volume, with no VNC viewer connected.
+Production binaries were unchanged.
+
+### Gameplay
+
+Each row averages two pairs of 25-second windows with the order reversed.
+Both sides used the same experimental binary. The interpreter disabled
+the JIT and multi-block execution. The selective runs enabled
+`MACEMU_ARM64_LEAF=pixels`, `MACEMU_MULTI_BLOCK=1` and
+`MACEMU_PIXEL_LOOPS=all`. Screenshots confirmed Doom II attract mode
+and Duke 3D Demo 1 were playing. These windows precede the credits.
+
+| Emulator and demo | Interpreter updates/s | JIT updates/s | Change | Interpreter W | JIT W |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Basilisk II · Doom II | 33.28 | 32.10 | −3.5% | 9.19 | 9.45 |
+| Basilisk II · Duke 3D | 39.88 | 43.92 | +10.1% | 9.68 | 9.55 |
+| SheepShaver · Doom II | 30.36 | 30.10 | −0.9% | 9.44 | 9.23 |
+| SheepShaver · Duke 3D | 48.44 | 51.12 | +5.5% | 9.89 | 9.58 |
+
+Updates/s estimates how often the display copy changed. Sample the
+central 320 bytes on each of seven scanlines approximately every 4 ms.
+Group changes within 12 ms on each line and take the median rate.
+This proxy can count partial draws and miss changes outside the strips.
+Engine FPS and input latency were not measured. Power is whole-system
+output reported by Battery Monitor on AC with charging inactive. All
+400 one-second samples had valid power data. The soft temperature flag
+was active in 139 samples. No sample in these two sets showed a frequency
+cap, hard throttling or low voltage. The peak was 84.25°C.
+
+The Basilisk II Doom II result repeated in both orders. Its 95th
+percentile presentation interval rose from about 50 to 66 ms. In separate
+56-second checks both runs reached the first long scene break about
+30 seconds into capture, within 0.13 seconds of one another. This points
+to a presentation issue. The data do not show a proportionate slowdown
+in guest progress. Check completed draws against the redraw thread
+before changing the guest tick or interrupt cadence.
+
+SheepShaver Duke varied across pairs. The two 25-second comparisons
+gained 4.92 and 0.44 updates/s. A separate 30-second pair with hard
+throttling on both sides fell from 52.50 to 49.27 updates/s and the
+JIT run reached the heat cutoff. Treat small power differences with
+caution. CPU use remained near one core for Duke and 89% of one
+core for Doom in both modes.
+
+### Fixed work and verification
+
+The test compared rendering routines from `182f0a5c` and `f2d18e1a`.
+Each round ran four million iterations of each routine per build and
+checked the memory and register checksums. The 20-minute test alternated
+the order over 257 pairs with four-second cooling intervals. All
+checksums matched. Median thread CPU time per iteration was as follows.
+
+| Routine | Earlier JIT | Revised JIT | CPU time saved |
+| --- | ---: | ---: | ---: |
+| 68K doubled row | 15.435 ns | 12.273 ns | 20.5% |
+| PPC eight-pixel column | 47.704 ns | 34.710 ns | 27.2% |
+| PPC packed rows | 27.493 ns | 20.108 ns | 26.9% |
+
+The first packing change alone saved less than 1%. Reusing the checked
+destination selection during the same iteration accounted for most of
+the gain. The test includes dispatch and memory work inside the routines
+but excludes most emulator activity.
+
+The ARM64 regression suites passed on BookMac. During development,
+six interpreter verification windows exercised 139,198,205 rendering
+loop iterations with zero mismatches. The last two PPC windows included
+the revised row validation. Checks cover altered 68K instruction bytes,
+unaligned host destinations, byte order, mixed RAM and display rows,
+scratch overlap, page permissions, low memory and address wraparound.
+
+### Stability and limits
+
+* The final builds completed 28 guest sessions with clean exits.
+  Each sustained a 20-minute Home Control and Finder session with
+  periodic input, continuous callbacks and about 60 guest ticks/s.
+  Those workloads did not enter the rendering kernels. Three invalid
+  SheepShaver power readings and a brightness change preclude a clean
+  desktop power comparison.
+* Each final session logged one `RmvTime` descriptor warning. The same
+  warning appeared at the same emulator-specific address in the earlier
+  interpreter and JIT baselines. Its cause remains open.
+* Three final-build session logs reported brief audio underruns followed
+  by automatic recovery. No sustained audio stall or guest freeze was
+  observed. Sampling the emulator stream and HDMI monitor over the
+  56-second Basilisk II runs showed silence at launch and between
+  demos, with sound returning on both paths.
+* Longer Doom II runs on the preceding candidate reached 133 seconds
+  on Basilisk II and 72 seconds on SheepShaver before the 85°C test
+  cutoff. Some Duke runs reached it sooner. Cooldowns and the stock
+  thermal policy were retained. Extended uninterrupted gameplay under
+  load remains unverified.
