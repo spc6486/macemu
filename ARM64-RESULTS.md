@@ -1,7 +1,8 @@
 # BookMac ARM64 review · 15 December 2026
 
-See the [normal-frequency tests on 18–19 December](#normal-frequency-tests)
-for the latest results on the experimental branch.
+See the [19 December presentation tests](#basilisk-ii-presentation)
+and the [earlier normal-frequency trials](#normal-frequency-tests)
+for follow-up results on the experimental branch.
 
 **Keep the production emulators.** The experimental path passed the
 selected correctness checks. It did not deliver a repeatable throughput
@@ -919,3 +920,81 @@ scratch overlap, page permissions, low memory and address wraparound.
   cutoff. Some Duke runs reached it sooner. Cooldowns and the stock
   thermal policy were retained. Extended uninterrupted gameplay under
   load remains unverified.
+
+## Basilisk II presentation
+
+On 19 December 2026, a change on top of `91532e2d` synchronized the
+damage scan with the video interrupt on eligible 8-bit SDL2 surfaces.
+Previously a redraw thread marked changed areas while the CPU was
+drawing. An update to a different tile after that scan could miss the
+next upload, even though the texture upload reads the live pixels.
+The new path scans while guest execution is paused for the interrupt.
+The redraw thread keeps handling input and palette changes. Exposures
+request full damage without writing the shadow buffer.
+
+### Checks and measurement
+
+* The SDL software renderer test injected 240 late writes to a tile
+  separate from the initial damage. All 240 missed the first upload
+  with the old ordering. All appeared on that upload with the new one.
+  Checks include clean scans, palette updates and mode eligibility.
+  Both BookMac regression suites passed on the Pi.
+* 36 isolated guest sessions ran 25 seconds of moving Doom II attract
+  mode or Duke 3D recording playback each. Screenshots confirmed motion.
+  Both emulators used disposable System 7.5.5 copies and read-only game
+  media. BookMac used its normal ondemand policy at 600–2400 MHz,
+  49% brightness, 10% sink volume and no connected VNC client.
+* For every successful SDL texture update, a test probe compared the
+  uploaded RGB data covering seven 320-pixel horizontal strips in the
+  640×480 view. Strips started at x = 160 on lines 90, 140, 175, 210,
+  245, 285 and 325. Partial updates changed only the covered bytes.
+  Each present counted at most one change per strip. The metric below
+  is the median of the seven rates over each window, averaged across
+  two runs. It estimates delivered motion. It cannot measure actual
+  panel FPS or time to finish a fixed amount of guest work.
+* Watts are mean PiPower 5 output readings at roughly one-second
+  intervals, including the rest of BookMac. CPU is the emulator process
+  as a percentage of one core. The test probe adds some overhead.
+
+### Isolating the display change
+
+Basilisk II ran two pairs of Doom II sessions, keeping
+the same experimental binary and rendering kernels and reversing scan
+order between pairs. Changed strips rose from **29.11 to 33.75/s**
+(+15.9%). The median number of strip gaps longer than 58 ms fell from
+33.5 to 20 per window. The mean number of presents with no change on
+any sampled line fell from 123.5 to 18. Average SDL calls barely moved
+(35.41 to 35.71/s). Mean emulator CPU was 89.4% versus 87.9% and
+mean output power was 9.64 versus 9.52 W. Two pairs are too few to
+establish an energy saving.
+
+### Isolating the selective JIT
+
+These pairs used the same scan on both sides. Basilisk II used the
+synchronized scan even in the interpreter control. SheepShaver kept
+its original scan. The JIT used pixels, multi-block and all rendering
+loops. Run order was reversed within each comparison.
+
+| Emulator and recording | Changes/s off → on | Power W off → on | Process CPU % off → on |
+| --- | ---: | ---: | ---: |
+| Basilisk II Doom II | 34.41 → 33.85 | 9.69 → 9.46 | 88.3 → 87.9 |
+| Basilisk II Duke 3D | 40.46 → 44.66 | 9.79 → 9.94 | 100.3 → 100.4 |
+| SheepShaver Doom II | 27.99 → 27.77 | 9.41 → 9.57 | 88.9 → 89.0 |
+| SheepShaver Duke 3D | 46.80 → 47.22 | 10.06 → 9.80 | 101.4 → 101.1 |
+
+Basilisk II Duke improved in both pairs (+10.4% on average). With
+Doom II the interpreter retained a small lead in strip changes.
+More JIT presents changed every sampled line (26.95 versus 22.93/s).
+SheepShaver Duke changed direction between runs, from 45.14 to 42.06
+and from 48.46 to 52.38. Neither emulator demonstrated consistent
+CPU or wattage savings across games. Keep the translator experimental.
+
+All sessions exited cleanly. No measured window reported a translation
+error or an audio underrun. Seven recovered underruns occurred elsewhere
+in six session logs. Each session retained the previously observed
+RmvTime descriptor warning. All 14 later probes at ten seconds saw
+nonzero audio in the emulator stream and the HDMI monitor. Three Duke
+windows in the second series sampled hard thermal limiting, with a
+peak of 84.8°C. The comparisons above use complete pairs without that
+flag, including repeats after longer cooldowns. Soft temperature flags
+still occurred. Long continuous gameplay remains unverified.

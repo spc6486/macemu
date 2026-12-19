@@ -458,6 +458,23 @@ For the interpreter baseline set MACEMU_ARM64_LEAF=0 and
 MACEMU_MULTI_BLOCK=0. Keep the binary, game recording, governor,
 frequency ceiling, display mode, brightness and audio device identical.
 
+Basilisk II can check the live 8-bit framebuffer for changes immediately
+before its SDL2 texture upload on the video interrupt. On Linux ARM64 the
+selective pixels configuration above enables this with pixel loops set to
+1 or all. Other configurations retain the threaded scan by default.
+Set `MACEMU_VBL_SCAN=1` in **both** processes to isolate translator
+performance, or use `MACEMU_VBL_SCAN=0` to measure the older scan.
+The override selects the scan independently of CPU translation. It only
+applies to Basilisk II with a direct 8-bit SDL2 surface, a shadow buffer,
+no VOSF and at most one tick per refresh. It is evaluated at mode setup.
+SheepShaver keeps its existing scan.
+
+The SDL2 presentation test in `BasiliskII/tests/bookmac/run.sh` uses
+a software renderer to exercise damage and late writes without a guest.
+For game tests, compare changed texture content at the same stage of a
+recording. Counts of SDL calls include partial changes and can give a
+different ranking. See the [presentation results](ARM64-RESULTS.md#basilisk-ii-presentation).
+
 The 68K path checks the complete opcode sequence on entry. It checks
 memory on each iteration and excludes writes to the matched code.
 PPC classifies decoded sequences and rejects writes to decoded pages.

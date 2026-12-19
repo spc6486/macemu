@@ -69,6 +69,9 @@
 #include "video_defs.h"
 #include "video_blit.h"
 #include "framebuffer_scan.h"
+#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#include "arm64_leaf.h"
+#endif
 #include "vm_alloc.h"
 #include "cdrom.h"
 
@@ -196,7 +199,7 @@ static void (*video_refresh)(void);
 
 // Prototypes
 static int redraw_func(void *arg);
-static int present_sdl_video();
+static int present_sdl_video(const VIDEO_MODE *scan_mode = NULL);
 static int SDLCALL on_sdl_event_generated(void *userdata, SDL_Event * event);
 static bool is_fullscreen(SDL_Window *);
 
@@ -650,6 +653,7 @@ public:
 	SDL_monitor_desc &monitor; // Associated video monitor
 	const VIDEO_MODE &mode;    // Video mode handled by the driver
 
+	bool scan_at_vbl = false;
 	bool init_ok;	// Initialization succeeded (we can't use exceptions because of -fomit-frame-pointer)
 	SDL_Surface *s;	// The surface we draw into
 };
@@ -658,6 +662,7 @@ public:
 static void update_display_window_vosf(driver_base *drv);
 #endif
 static void update_display_static(driver_base *drv);
+static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface);
 
 static driver_base *drv = NULL;	// Pointer to currently used driver object
 
@@ -910,9 +915,16 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     return guest_surface;
 }
 
-static int present_sdl_video()
+static int present_sdl_video(const VIDEO_MODE *scan_mode)
 {
-	if (SDL_RectEmpty(&sdl_update_video_rect)) return 0;
+	if (scan_mode)
+		update_display_static_bbox(*scan_mode, guest_surface);
+	// Expose and palette changes can queue damage on the event thread.
+	if (!sdl_update_video_mutex) return 0;
+	SDL_LockMutex(sdl_update_video_mutex);
+	const bool pending = !SDL_RectEmpty(&sdl_update_video_rect);
+	SDL_UnlockMutex(sdl_update_video_mutex);
+	if (!pending) return 0;
 	
 	if (!sdl_renderer || !sdl_texture || !guest_surface) {
 		printf("WARNING: A video mode does not appear to have been set.\n");
@@ -1046,6 +1058,28 @@ void driver_base::set_video_mode(int flags, int pitch)
 #endif
 }
 
+#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+static bool vbl_scan_requested()
+{
+	const char *override_scan = getenv("MACEMU_VBL_SCAN");
+	if (override_scan)
+		return !strcmp(override_scan, "1");
+#ifdef MACEMU_ARM64_LEAF
+	const auto loops = a64leaf::pixel_mode();
+	return a64leaf::multi_enabled() && a64leaf::pixels_only() &&
+		(loops == a64leaf::PixelMode::Standard || loops == a64leaf::PixelMode::All);
+#else
+	return false;
+#endif
+}
+
+static bool can_scan_at_vbl(const VIDEO_MODE &mode, const SDL_Surface *surface)
+{
+	return frame_skip <= 1 && !use_vosf && int(VIDEO_MODE_DEPTH) == VIDEO_DEPTH_8BIT &&
+		surface && the_buffer && surface->pixels == the_buffer && the_buffer_copy;
+}
+#endif
+
 void driver_base::init()
 {
 	int pitch = VIDEO_MODE_X;
@@ -1093,6 +1127,12 @@ void driver_base::init()
 
 	// Set frame buffer base
 	set_mac_frame_buffer(monitor, VIDEO_MODE_DEPTH, true);
+
+#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+	// A direct 8-bit surface reads the guest's live pixels when presenting.
+	// Keep its damage snapshot and texture upload in the same interrupt.
+	scan_at_vbl = can_scan_at_vbl(mode, s) && vbl_scan_requested();
+#endif
 
 	adapt_to_video_mode();
 	
@@ -1802,7 +1842,7 @@ void VideoInterrupt(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 
-	present_sdl_video();
+	present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL);
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)
@@ -2252,6 +2292,11 @@ static void force_complete_window_refresh()
 			UNLOCK_VOSF;
 		}
 #endif
+		if (drv && drv->scan_at_vbl) {
+			// The redraw thread must not modify the VBL thread's snapshot.
+			update_sdl_video(drv->s, 0, 0, drv->s->w, drv->s->h);
+			return;
+		}
 		// Ensure each byte of the_buffer_copy differs from the_buffer to force a full update.
 		const VIDEO_MODE &mode = VideoMonitors[0]->get_current_mode();
 		const int len = VIDEO_MODE_ROW_BYTES * VIDEO_MODE_Y;
@@ -2628,9 +2673,8 @@ static void update_display_static(driver_base *drv)
 
 // Static display update (fixed frame rate, bounding boxes based)
 // XXX use NQD bounding boxes to help detect dirty areas?
-static void update_display_static_bbox(driver_base *drv)
+static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface)
 {
-	const VIDEO_MODE &mode = drv->mode;
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
 	// Allocate bounding boxes for SDL_UpdateRects()
@@ -2641,8 +2685,8 @@ static void update_display_static_bbox(driver_base *drv)
 	uint32 nr_boxes = 0;
 
 	// Lock surface, if required
-	if (SDL_MUSTLOCK(drv->s))
-		SDL_LockSurface(drv->s);
+	if (SDL_MUSTLOCK(surface))
+		SDL_LockSurface(surface);
 
 	// Update the surface from Mac screen
 	const uint32 bytes_per_row = VIDEO_MODE_ROW_BYTES;
@@ -2654,17 +2698,17 @@ static void update_display_static_bbox(driver_base *drv)
 		bytes_per_row, bytes_per_pixel, boxes, dirty,
 		[&](uint32 row, uint32 offset, uint32 length) {
 			if (blit)
-				Screen_blit((uint8 *)drv->s->pixels + row * drv->s->pitch + offset,
+				Screen_blit((uint8 *)surface->pixels + row * surface->pitch + offset,
 					the_buffer_copy + row * bytes_per_row + offset, length);
 		}, merge);
 
 	// Unlock surface, if required
-	if (SDL_MUSTLOCK(drv->s))
-		SDL_UnlockSurface(drv->s);
+	if (SDL_MUSTLOCK(surface))
+		SDL_UnlockSurface(surface);
 
 	// Refresh display
 	if (nr_boxes)
-		update_sdl_video(drv->s, nr_boxes, boxes);
+		update_sdl_video(surface, nr_boxes, boxes);
 }
 
 
@@ -2760,13 +2804,18 @@ static void video_refresh_window_static(void)
 	// Ungrab mouse if requested
 	possibly_ungrab_mouse();
 
+	// Poll input and apply palette changes at the original rate. Only
+	// one thread owns the damage snapshot for the lifetime of a mode.
+	if (drv->scan_at_vbl)
+		return;
+
 	// Update display (static variant)
 	static uint32 tick_counter = 0;
 	if (++tick_counter >= frame_skip) {
 		tick_counter = 0;
 		const VIDEO_MODE &mode = drv->mode;
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
-			update_display_static_bbox(drv);
+			update_display_static_bbox(mode, drv->s);
 		else
 			update_display_static(drv);
 	}
