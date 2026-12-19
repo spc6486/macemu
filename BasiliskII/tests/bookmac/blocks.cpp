@@ -141,6 +141,28 @@ int main() {
             s.commit(mem,0,false);
             assert(s.matches(mem,0,false));
         }
+        PPixel packing;
+        {
+            Word v[32]={};
+            v[3]=4092; v[5]=16000; v[12]=16128; v[31]=16384;
+            mem[4096]=0xab; mem[4097]=0xcd; mem[4098]=0x12; mem[4099]=0x34;
+            s.previous=0xfff80000abcd0123ULL; s.ctr=2;
+            assert(packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
+            assert(v[0]==0xababcdcd && v[11]==0x12123434 && v[10]==0xabcd1234);
+            assert(s.result==0xababcdcd12123434ULL && s.ctr==1);
+            s.commit(mem,0,false);
+            assert(mem[16008]==0xff && mem[16399]==0x23 && mem[16128]==0xab);
+            assert(s.matches(mem,0,false));
+            uint8_t scanout[32]={};
+            s.display=scanout; s.frame=32768; s.length=sizeof scanout;
+            v[5]=32760; v[31]=32784;
+            assert(packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
+            s.commit(mem,0,false);
+            assert(scanout[0]==0xff && scanout[31]==0x23);
+            assert(!packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
+            v[12]=v[5]+8;
+            assert(!packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,s,false));
+        }
         PPixel eight;
         for (unsigned n=0;n<10000;n++) {
             Word v[32]={}, expected[8];

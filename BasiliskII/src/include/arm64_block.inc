@@ -245,8 +245,15 @@ struct MPixel {
 // pages are checked again before running the selected native body.
 struct PPixel {
     Page page;
-    enum Kind { None, Texture6, Texture7, Advance, Pair, Column, Affine, Eight, Kinds };
+    enum Kind { None, Texture6, Texture7, Advance, Pair, Column, Affine, Eight, Pack, Kinds };
     template<class D> static unsigned classify(const D *di,unsigned n) {
+        if (n==13 && di[0].opcode==0x85430004) {
+            static const Word tail[]={0xdc050008,0x7d405378,0x7d4b5378,0x5140c22e,
+                0x514b422e,0x5140863e,0x900c0000,0x514b800e,0x916c0004,
+                0xdc1f0008,0xc80c0000,0x4200ffd0};
+            for (unsigned i=1;i<n;i++) if (di[i].opcode!=tail[i-1]) return None;
+            return Pack;
+        }
         if (n==43 && di[0].opcode==0x7c054814) {
             // Unrolled column with eight table reads and strided stores.
             static const Word body[]={
@@ -300,6 +307,19 @@ struct PPixel {
     static unsigned colour(unsigned i) {
         static const unsigned regs[]={28,29,31,0,30,25,26,27};
         return regs[i];
+    }
+    bool compile_pack() {
+        // Duplicate four source bytes. Return the raw LFD payload in
+        // X0 without converting floating-point values or touching FPSCR.
+        Word *p=page.begin(12);
+        if (!p) return false;
+        *p++=landing;
+        *p++=0xbd400020; *p++=0x0e003800; // ldr s0 / zip1
+        *p++=0x0e0c3c03; *p++=0x0e043c04;
+        *p++=0xb9000003; *p++=0xb9002c04; // r0 and r11
+        *p++=0xb9400025; *p++=0xb9002805; // r10
+        *p++=0x9e660000; *p++=ret;
+        return page.seal(p);
     }
     bool compile_eight() {
         Word *p=page.begin(80);
@@ -375,9 +395,27 @@ struct PPixel {
     }
     struct State {
         Word addr[8], values[8], carry, cr, ctr;
-        bool eight=false;
+        bool eight=false, packed=false;
+        uint64_t previous, result;
+        Word frame=0, length=0;
+        uint8_t *display=nullptr;
+        bool on_screen(Word at) const {
+            return display && frame && length>=8 && at>=frame &&
+                   at-frame<=length-8 && at<=~Word(0)-7;
+        }
+        uint64_t payload(unsigned i) const {
+            return __builtin_bswap64(i==1?result:previous);
+        }
         bool pair=false;
         void commit(uint8_t *host,Word base,bool advance) const {
+            if (packed) {
+                for (unsigned i=0;i<3;i++) {
+                    uint64_t be=payload(i);
+                    uint8_t *out=on_screen(addr[i]) ? display+(addr[i]-frame) : host+(addr[i]-base);
+                    memcpy(out,&be,8);
+                }
+                return;
+            }
             if (eight) {
                 for (unsigned i=0;i<8;i++) host[addr[i]-base]=uint8_t(values[i]);
                 return;
@@ -393,6 +431,14 @@ struct PPixel {
             }
         }
         bool matches(const uint8_t *host,Word base,bool advance) const {
+            if (packed) {
+                for (unsigned i=0;i<3;i++) {
+                    uint64_t be=payload(i);
+                    const uint8_t *out=on_screen(addr[i]) ? display+(addr[i]-frame) : host+(addr[i]-base);
+                    if (memcmp(out,&be,8)) return false;
+                }
+                return true;
+            }
             if (eight) {
                 for (unsigned i=0;i<8;i++) if (host[addr[i]-base]!=values[i]) return false;
                 return true;
@@ -416,6 +462,30 @@ struct PPixel {
         };
         bool advance=kind==Advance;
         Word input[2]={};
+        s.packed=kind==Pack;
+        if (s.packed) {
+            auto src=ram_word(host,base,size,f[3]+4);
+            if (!src) return false;
+            // STFDU, scratch STW pair, STFDU, LFD. The scratch
+            // resource must be independent of both output rows.
+            s.addr[0]=f[5]+8; s.addr[1]=f[12]; s.addr[2]=f[31]+8;
+            for (unsigned i=0;i<3;i++) {
+                Word addr=s.addr[i];
+                if ((addr&7) || (i!=1 && addr==s.addr[1]) ||
+                    (decoded[addr>>17]&(1u<<((addr>>12)&31)))) return false;
+                if (s.on_screen(addr)) {
+                    if (i==1) return false; // scratch must be ordinary RAM
+                } else if (!writable(addr) || addr-base>size-8) return false;
+            }
+            if (page.failed || (!page.code && !compile_pack())) return false;
+            Word raw;
+            memcpy(&raw,src,4);
+            Word input=__builtin_bswap32(raw);
+            s.result=reinterpret_cast<uint64_t(*)(Word*,const Word*)>(page.code)(f,&input);
+            f[3]+=4; f[5]+=8; f[31]+=8;
+            --s.ctr;
+            return true;
+        }
         s.eight=kind==Eight;
         if (s.eight) {
             if (f[11]<base || f[11]-base<4096 || f[11]-base>size-128 ||

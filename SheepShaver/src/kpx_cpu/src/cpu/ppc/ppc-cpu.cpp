@@ -37,6 +37,7 @@ static bool retry_via_enabled()
 #endif
 #include "arm64_leaf.h"
 #ifdef MACEMU_ARM64_LEAF
+#include "video.h"
 // Conservative page set. Never clear a bit while a decoded block can exist.
 static thread_local uint32 decoded_pages[32768];
 #endif
@@ -867,6 +868,17 @@ void powerpc_cpu::execute(uint32 entry)
 					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
 					a64leaf::PPixel::State state{};
 					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
+					if (kind==a64leaf::PPixel::Pack) {
+						memcpy(&state.previous,regs().fpr,8);
+						if (screen_base && cur_mode>=0) {
+							const auto &v=VModes[cur_mode];
+							if (v.viYsize && v.viRowBytes<=(~uint32(0)-screen_base)/v.viYsize) {
+								state.frame=screen_base;
+								state.length=v.viRowBytes*v.viYsize;
+								state.display=vm_do_get_real_address(screen_base);
+							}
+						}
+					}
 					bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
 					if (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
@@ -879,18 +891,20 @@ void powerpc_cpu::execute(uint32 entry)
 							if (pc()!=out || ctr()!=state.ctr || cr().get()!=state.cr ||
 								uint32(xer().get_ca())!=state.carry ||
 								memcmp(file,regs().gpr,sizeof shadow) ||
+								(state.packed && memcmp(&state.result,regs().fpr,8)) ||
 								!state.matches(RAMBaseHost,RAMBase,advance)) {
 								++block_errors;
 								mode=a64leaf::Off;
 							}
 						} else {
 							state.commit(RAMBaseHost,RAMBase,advance);
+							if (state.packed) memcpy(regs().fpr,&state.result,8);
 							ctr()=state.ctr;
 							cr().set(state.cr);
 							xer().set_ca(state.carry);
 							pc()=out;
 						}
-						more_loops+=kind==a64leaf::PPixel::Eight;
+						more_loops+=state.packed;
 						++pixel_loops;
 						render_ops+=prefix;
 						block_ops+=prefix;
