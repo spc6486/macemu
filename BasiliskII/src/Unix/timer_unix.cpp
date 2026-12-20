@@ -22,6 +22,7 @@
 #include "macos_util.h"
 #include "timer.h"
 #include "tick_wait.h"
+#include "idle_scan.h"
 #if defined(MACEMU_HAVE_TICK_WAIT) && defined(SHEEPSHAVER)
 #include <atomic>
 #endif
@@ -410,7 +411,13 @@ void idle_wait(void)
 {
 #ifdef IDLE_USES_COND_WAIT
 	pthread_mutex_lock(&idle_lock);
+#ifdef MACEMU_IDLE_HINT
+	if (idle_scan_enabled()) guest_idle_hint().store(true, std::memory_order_relaxed);
+#endif
 	pthread_cond_wait(&idle_cond, &idle_lock);
+#ifdef MACEMU_IDLE_HINT
+	if (idle_scan_enabled()) guest_idle_hint().store(false, std::memory_order_relaxed);
+#endif
 	pthread_mutex_unlock(&idle_lock);
 #else
 #ifdef IDLE_USES_SEMAPHORE

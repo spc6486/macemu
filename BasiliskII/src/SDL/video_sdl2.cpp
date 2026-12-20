@@ -69,6 +69,7 @@
 #include "video_defs.h"
 #include "video_blit.h"
 #include "framebuffer_scan.h"
+#include "idle_scan.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
 
@@ -651,6 +652,7 @@ public:
 	const VIDEO_MODE &mode;    // Video mode handled by the driver
 
 	bool scan_at_vbl = false;
+	IdleScan idle_scan;
 	bool init_ok;	// Initialization succeeded (we can't use exceptions because of -fomit-frame-pointer)
 	SDL_Surface *s;	// The surface we draw into
 };
@@ -659,7 +661,7 @@ public:
 static void update_display_window_vosf(driver_base *drv);
 #endif
 static void update_display_static(driver_base *drv);
-static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface);
+static bool update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface);
 
 static driver_base *drv = NULL;	// Pointer to currently used driver object
 
@@ -2373,6 +2375,7 @@ static void handle_events(void)
 	int n_events;
 
 	while ((n_events = SDL_PeepEvents(events, n_max_events, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT)) > 0) {
+		if (drv) drv->idle_scan.reset();
 		for (int i = 0; i < n_events; i++) {
 			SDL_Event & event = events[i];
 			
@@ -2662,7 +2665,7 @@ static void update_display_static(driver_base *drv)
 
 // Static display update (fixed frame rate, bounding boxes based)
 // XXX use NQD bounding boxes to help detect dirty areas?
-static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface)
+static bool update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface)
 {
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
@@ -2696,6 +2699,7 @@ static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surf
 	// Refresh display
 	if (nr_boxes)
 		update_sdl_video(surface, nr_boxes, boxes);
+	return nr_boxes != 0;
 }
 
 
@@ -2733,6 +2737,7 @@ static inline void handle_palette_changes(void)
 
 	if (sdl_palette_changed) {
 		sdl_palette_changed = false;
+		drv->idle_scan.reset();
 		drv->update_palette();
 	}
 
@@ -2786,6 +2791,9 @@ static void video_refresh_window_vosf(void)
 }
 #endif // def ENABLE_VOSF
 
+#ifdef MACEMU_IDLE_HINT
+unsigned long idle_scan_skips;
+#endif
 static void video_refresh_window_static(void)
 {
 	// Ungrab mouse if requested
@@ -2801,6 +2809,17 @@ static void video_refresh_window_static(void)
 	if (++tick_counter >= frame_skip) {
 		tick_counter = 0;
 		const VIDEO_MODE &mode = drv->mode;
+#ifdef MACEMU_IDLE_HINT
+		// Input and palette handling keep their original cadence. Never
+		// compound frame skipping or alter the VBL-owned scan path.
+		if (idle_scan_enabled() && frame_skip <= 1 && (int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT) {
+			if (drv->idle_scan.defer(guest_idle_hint().load(std::memory_order_relaxed)))
+				++idle_scan_skips;
+			else
+				drv->idle_scan.observed(update_display_static_bbox(mode, drv->s));
+			return;
+		}
+#endif
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
 			update_display_static_bbox(mode, drv->s);
 		else

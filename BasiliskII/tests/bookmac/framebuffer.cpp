@@ -1,4 +1,5 @@
 #include "../../src/SDL/framebuffer_scan.h"
+#include "../../src/include/idle_scan.h"
 #include <vector>
 #include <cassert>
 #include <algorithm>
@@ -7,6 +8,23 @@ struct Box { unsigned x,y,w,h; };
 
 int main()
 {
+	IdleScan idle;
+	for (unsigned i = 0; i < 60; ++i) {
+		assert(!idle.defer(true));
+		idle.observed(false);
+	}
+	assert(!idle.defer(false));
+	for (unsigned i = 0; i < 3600; ++i) {
+		assert(idle.defer(true));
+		assert(!idle.defer(true));
+		idle.observed(false);
+	}
+	idle.observed(true);
+	assert(!idle.defer(true));
+	for (unsigned i = 0; i < 60; ++i) idle.observed(false);
+	idle.reset();
+	assert(!idle.defer(true));
+	puts("PASS idle hint, bounded deferral, input and damage resets");
 	for (unsigned bpp : {1,2,4}) for (unsigned w : {1,63,64,65,137,640})
 	for (unsigned h : {1,64,70,480}) for (unsigned padding : {0,7}) {
 		unsigned pitch = w*bpp + padding, cols = (w+63)/64;
