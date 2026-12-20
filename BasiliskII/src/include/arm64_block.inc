@@ -187,8 +187,9 @@ struct MPixel {
             *p++=0x2e002000; // ext v0.8b,v0.8b,v0.8b,#4
             *p++=0xfd000020; // str d0,[x1] (high word first)
         }
-        // DBRA updates only the low word of D1 and leaves flags alone.
-        *p++=0xb9400403; *p++=0x51000463; *p++=0x79000803;
+        // DBRA only touches the low half of D1. Match the load and store
+        // widths across loop iterations and leave both flags and D1.hi alone.
+        *p++=0x79400803; *p++=0x51000463; *p++=0x79000803;
         *p++=0x53003c60; *p++=ret;
         return page.seal(p);
     }
@@ -329,9 +330,11 @@ struct PPixel {
         // X1 points to the checked big-endian source, not a stack copy.
         *p++=0xb9400025; *p++=0x5ac008a5; // ldr w5,[x1] / rev w5,w5
         *p++=0x1e2700a0; *p++=0x0e003800; // fmov s0,w5 / zip1
-        *p++=0x0e0c3c03; *p++=0x0e043c04;
-        *p++=0xb9000003; *p++=0xb9002c04; // r0 and r11
-        *p++=0xb9002805; // r10
+        // Store the doubled lanes directly, avoiding two vector-to-
+        // integer transfers. Guest GPRs are host-order words.
+        *p++=0xb9002805; // str w5,[x0,#40] (r10)
+        *p++=0xbd002c00; // str s0,[x0,#44] (r11)
+        *p++=0x0d009000; // st1 {v0.s}[1],[x0] (r0)
         *p++=0x9e660000; *p++=ret;
         return page.seal(p);
     }

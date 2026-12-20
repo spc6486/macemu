@@ -44,13 +44,14 @@ int main() {
         assert(rows.compile(false) && tex.compile(true));
         for (unsigned i=0;i<65536;i++) {
             Word f[16]={}, out[2];
-            f[1]=0x12340000|i;
+            const Word high=Word(i*40503u)<<16;
+            f[1]=high|i;
             Word x=Word(rand())^(Word(i)<<16);
             f[4]=~x; // D4 must be updated from the input, even on the final DBRA.
             auto run=[&](MPixel &k) {
                 return reinterpret_cast<Word(*)(Word*,Word*,Word)>(k.page.code)(f,out,x);
             };
-            assert(run(rows)==((i-1)&65535) && f[1]==(0x12340000|((i-1)&65535)));
+            assert(run(rows)==((i-1)&65535) && f[1]==(high|((i-1)&65535)));
             for (unsigned j=0;j<2;j++) {
                 Word pair=x>>(16-16*j);
                 assert(out[j]==((pair>>8&255)*0x01010000u+(pair&255)*0x101u));
@@ -248,6 +249,7 @@ int main() {
             assert(packing.run(PPixel::Pack,v,mem,0,sizeof mem,pages,pack,false));
             assert(v[10]==x && v[0]==doubled>>32 && v[11]==Word(doubled));
             assert(pack.result==doubled && !pack.ctr);
+            assert(v[1]==0 && v[9]==0 && v[12]==16128);
         }
         PPixel eight;
         for (unsigned n=0;n<10000;n++) {
