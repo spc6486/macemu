@@ -458,16 +458,16 @@ For the interpreter baseline set MACEMU_ARM64_LEAF=0 and
 MACEMU_MULTI_BLOCK=0. Keep the binary, game recording, governor,
 frequency ceiling, display mode, brightness and audio device identical.
 
-Basilisk II can check the live 8-bit framebuffer for changes immediately
-before its SDL2 texture upload on the video interrupt. On Linux ARM64 the
+Both emulators can check the live 8-bit framebuffer for changes immediately
+before the SDL2 texture upload on the video interrupt. On Linux ARM64 the
 selective pixels configuration above enables this with pixel loops set to
 1 or all. Other configurations retain the threaded scan by default.
 Set `MACEMU_VBL_SCAN=1` in **both** processes to isolate translator
 performance, or use `MACEMU_VBL_SCAN=0` to measure the older scan.
 The override selects the scan independently of CPU translation. It only
-applies to Basilisk II with a direct 8-bit SDL2 surface, a shadow buffer,
+applies to modes with a direct 8-bit SDL2 surface, a shadow buffer,
 no VOSF and at most one tick per refresh. It is evaluated at mode setup.
-SheepShaver keeps its existing scan.
+SheepShaver scans before running the guest video interrupt service.
 
 The SDL2 presentation test in `BasiliskII/tests/bookmac/run.sh` uses
 a software renderer to exercise damage and late writes without a guest.
@@ -480,8 +480,11 @@ memory on each iteration and excludes writes to the matched code.
 PPC classifies decoded sequences and rejects writes to decoded pages.
 Display writes use the current video mode and bounded spans. The PPC
 packing loop keeps its scratch word pair separate from the output rows.
-Self-loops retire at most eight iterations per batch, testing pending
-interrupts between iterations. The verifier runs the interpreter on live
+Self-loops default to eight iterations per batch. On SheepShaver only,
+`MACEMU_PACK_BATCH=16` permits up to sixteen iterations of the packed
+row loop. Every iteration checks the new addresses and pending
+interrupts. Other loops retain their limits. The longer batch has mixed
+results and remains opt-in. The verifier runs the interpreter on live
 state and checks the staged outputs, modified registers and branch exit.
 Track pixel_candidates, pixel_loops and block_errors. more_loops counts
 masked columns on Basilisk II and packed row iterations on SheepShaver.

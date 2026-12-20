@@ -882,6 +882,13 @@ void powerpc_cpu::execute(uint32 entry)
 					bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
 					// Only repeat complete self-edges. Each iteration validates
 					// new addresses and commits before polling for interrupts.
+					// Only the complete packed-row self-edge may take the
+					// longer path. Test pending interrupts after every row.
+					static const unsigned pack_limit=[] {
+						const char *s=getenv("MACEMU_PACK_BATCH");
+						return s && !strcmp(s,"16") ? 16u : 8u;
+					}();
+					const unsigned limit=kind==a64leaf::PPixel::Pack ? pack_limit : 8;
 					unsigned laps=0;
 					while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 							decoded_pages,state,xer().get_so()!=0)) {
@@ -919,7 +926,7 @@ void powerpc_cpu::execute(uint32 entry)
 							guest_executed+=prefix;
 #endif
 						}
-						if (++laps==8 || column || !again || !spcflags().empty() ||
+						if (++laps==limit || column || !again || !spcflags().empty() ||
 							(verify && mode==a64leaf::Off)) break;
 						if (state.packed) state.previous=state.result;
 					}

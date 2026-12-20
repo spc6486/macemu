@@ -69,7 +69,7 @@
 #include "video_defs.h"
 #include "video_blit.h"
 #include "framebuffer_scan.h"
-#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#ifndef USE_CPU_EMUL_SERVICES
 #include "arm64_leaf.h"
 #endif
 #include "vm_alloc.h"
@@ -1058,7 +1058,7 @@ void driver_base::set_video_mode(int flags, int pitch)
 #endif
 }
 
-#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#ifndef USE_CPU_EMUL_SERVICES
 static bool vbl_scan_requested()
 {
 	const char *override_scan = getenv("MACEMU_VBL_SCAN");
@@ -1128,7 +1128,7 @@ void driver_base::init()
 	// Set frame buffer base
 	set_mac_frame_buffer(monitor, VIDEO_MODE_DEPTH, true);
 
-#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#ifndef USE_CPU_EMUL_SERVICES
 	// A direct 8-bit surface reads the guest's live pixels when presenting.
 	// Keep its damage snapshot and texture upload in the same interrupt.
 	scan_at_vbl = can_scan_at_vbl(mode, s) && vbl_scan_requested();
@@ -1818,7 +1818,7 @@ void VideoVBL(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 	
-	present_sdl_video();
+	present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL);
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)

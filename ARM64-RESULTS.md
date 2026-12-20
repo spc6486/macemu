@@ -998,3 +998,69 @@ windows in the second series sampled hard thermal limiting, with a
 peak of 84.8°C. The comparisons above use complete pairs without that
 flag, including repeats after longer cooldowns. Soft temperature flags
 still occurred. Long continuous gameplay remains unverified.
+
+### ARM64 rendering and display follow-up, December 19–20, 2026
+
+This series used a Raspberry Pi 5 on its normal ondemand policy
+(600 MHz to 2.4 GHz), a fixed HDMI brightness for gameplay, 10% volume
+and disposable Mac OS 7.5.5 disks. Guest screen saver activation was
+disabled in every comparison. The earlier JIT control was 5e816151.
+Use the selective pixels configuration in BOOKMAC.md. Match the video
+scan setting on both sides when comparing CPU work.
+
+#### Fixed work
+
+On Linux AArch64, compile from the repository root and run the same
+source against each checkout's headers. Keep assertions enabled.
+
+```sh
+g++ -std=c++11 -O3 -DNEW_ROWS -I BasiliskII/src/include \
+  BasiliskII/tests/bookmac/fixed_pixels.cpp -o /tmp/fixed-pixels
+taskset -c 2 /tmp/fixed-pixels 8000000
+```
+
+Twelve interleaved pairs gave these median thread CPU times per
+iteration. All 24 executions agreed on the checksum for each kernel.
+
+| Kernel | Previous ns | Revised ns | Checksum |
+| --- | ---: | ---: | --- |
+| 68K doubled row | 11.860 | 10.875 | 50baf932 |
+| PPC eight-pixel column | 28.525 | 23.028 | 16f9cd8c |
+| PPC packed row | 10.478 | 9.983 | fa7d8cf4 |
+
+The 68K emitter now receives the already loaded word in W2 and writes
+the two results with a vector store. The PPC column uses one verified
+base and a constant stride. The prior attempt to reschedule the eight
+palette loads took 28.665 ns versus 28.527 ns and was discarded.
+The packed test calls one iteration at a time. It does not measure the
+optional dispatch limit.
+
+#### Guest recordings
+
+Changes/s below refer to the median changed content rate on seven sampled
+strips of the SDL texture. The measure is sensitive to upload timing.
+It is neither physical panel FPS nor a count of completed simulation steps.
+
+* In paired Basilisk II trials with the synchronized scan held constant,
+  Doom II changed 30.43 to 30.27 times/s and Duke 3D changed 44.99 to
+  45.43 times/s. Neither establishes a material speedup.
+* With the older SheepShaver threaded scan, Duke fell from 51.22 to
+  43.15 changes/s even as translated operation counts increased. The
+  synchronized scan reduced empty uploads. In two reversed pairs on the
+  same binary, Doom II improved from 24.09 to 28.29 changes/s. In the
+  final 40-second comparison of old and new builds, Doom II rose from
+  20.81 to 23.67 changes/s.
+* Two later 30-second SheepShaver Duke windows averaged 52.05 changes/s
+  on the default eight-iteration batch. Sixteen iterations averaged
+  53.58, with one pair slower and average power rising from 9.71 to
+  9.92 W. Keep eight. Hard thermal limits affected the longer Duke
+  comparisons. A sustained speedup or complete resolution under heat
+  remains unproven.
+* Neither Finder nor Home Control used these rendering kernels in the
+  sampled workloads. No material power saving was evident there.
+
+The interpreter verifier exercised both games on both emulators and an
+additional 16-iteration Duke run. It reported no mismatches. Both guests
+also responded after over 43 minutes of continuous HDMI standby and
+ran the recordings again. Keep this branch experimental. Hard limiting
+and between-run variation remain significant on the passively cooled Pi.
