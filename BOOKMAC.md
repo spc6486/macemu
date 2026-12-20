@@ -132,9 +132,24 @@ presentation intervals and audio at the playback monitor. Check that the
 Finder display returns after a guest depth switch. Match brightness and
 record thermal throttling before comparing input power.
 
-## Display experiments on bookmac-efficiency
+## Basilisk II display build and optional idle pacing
 
-Both options default off and are selected when launching an emulator.
+Both options default off in generic builds. The BookMac Basilisk II
+release adds `-DBOOKMAC_VBL_SCAN` to the compiler command to request
+synchronized scans on eligible modes by default. It leaves idle pacing
+off. The production build uses the same configure options as above and
+this command from a clean BasiliskII/src/Unix build directory.
+
+```sh
+make -j1 CXX="g++ -DBOOKMAC_COLD_RESET -DBOOKMAC_TIMING_RELEASE -DBOOKMAC_VBL_SCAN" BasiliskII
+```
+
+Set `MACEMU_VBL_SCAN=0` to restore the threaded scan for a session.
+The release logs the selected scan, size and depth for each mode.
+Only an exact value of `1` enables either option via the environment.
+The VBL choice requires no JIT. Run the test script to exercise both
+the generic and BookMac defaults.
+
 Build the Linux AArch64 interpreter with the production timing flags for
 comparison. In both builds add `-DBOOKMAC_TIMING_RELEASE` to the C++
 compiler invocation and retain `-DBOOKMAC_COLD_RESET` on Basilisk II

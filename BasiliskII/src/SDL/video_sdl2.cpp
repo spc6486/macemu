@@ -1061,6 +1061,9 @@ void driver_base::set_video_mode(int flags, int pitch)
 static bool vbl_scan_requested()
 {
 	const char *scan = getenv("MACEMU_VBL_SCAN");
+#ifdef BOOKMAC_VBL_SCAN
+	if (!scan) return true;
+#endif
 	return scan && !strcmp(scan, "1");
 }
 
@@ -1123,6 +1126,11 @@ void driver_base::init()
 	// A direct 8-bit surface reads the guest's live pixels when presenting.
 	// Keep its damage snapshot and texture upload in the same interrupt.
 	scan_at_vbl = can_scan_at_vbl(mode, s) && vbl_scan_requested();
+#ifdef BOOKMAC_VBL_SCAN
+	printf("SDL2 framebuffer scan: %s, %dx%d, %d bpp\n",
+		scan_at_vbl ? "VBL" : "threaded", int(VIDEO_MODE_X), int(VIDEO_MODE_Y),
+		int(mac_depth_of_video_depth(VIDEO_MODE_DEPTH)));
+#endif
 #endif
 
 	adapt_to_video_mode();

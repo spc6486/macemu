@@ -36,7 +36,15 @@ int main()
 	sdl_update_video_mutex = SDL_CreateMutex();
 	assert(sdl_palette_lock && sdl_update_video_mutex);
 	unsetenv("MACEMU_VBL_SCAN");
+#ifdef BOOKMAC_VBL_SCAN
+	assert(vbl_scan_requested());
+#else
 	assert(!vbl_scan_requested());
+#endif
+#ifdef MACEMU_IDLE_HINT
+	unsetenv("MACEMU_IDLE_PACING");
+	assert(!idle_scan_enabled());
+#endif
 	for (auto value : {"0", "10", "yes", ""}) {
 		setenv("MACEMU_VBL_SCAN", value, 1);
 		assert(!vbl_scan_requested());

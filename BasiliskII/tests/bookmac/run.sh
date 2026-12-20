@@ -16,6 +16,8 @@ flags=(-DHAVE_CONFIG_H -DMEM_BULK -DDIRECT_ADDRESSING -DUPDATE_UAE -DFPU_MPFR
 tests="$here/../../../SheepShaver/tests/bookmac"
 "${CXX:-g++}" "${flags[@]}" "$here/presentation.cpp" -o "$tmp/presentation" -lSDL2
 timeout -k 2s 20s "$tmp/presentation"
+"${CXX:-g++}" "${flags[@]}" -DBOOKMAC_VBL_SCAN "$here/presentation.cpp" -o "$tmp/presentation-bookmac" -lSDL2
+timeout -k 2s 20s "$tmp/presentation-bookmac"
 "${CXX:-g++}" "${flags[@]}" "$tests/timer_regression.cpp" -o "$tmp/timer"
 timeout -k 2s 20s "$tmp/timer"
 "${CXX:-g++}" "${flags[@]}" "$tests/audio_regression.cpp" -o "$tmp/audio" -lSDL2
