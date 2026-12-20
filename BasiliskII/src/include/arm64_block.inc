@@ -177,15 +177,15 @@ struct MPixel {
             *p++=0x0a070084; *p++=0xb9000803; *p++=0xb9001004;
             *p++=0xb9000425;
         } else {
-            // D4 holds four big-endian pixels in guest register order.
-            // ZIP1 duplicates every byte. Extract the high lane first.
-            *p++=0xb9401004; // ldr w4,[x0,#16]
-            *p++=0x1e270080; // fmov s0,w4
+            // The caller has already checked and loaded the source. Pass it
+            // in W2 so D4 need not be reloaded. ZIP1 duplicates the four
+            // bytes and EXT swaps word lanes for the pair of guest stores.
+            *p++=0xb9001002; // str w2,[x0,#16] (D4)
+            *p++=0x1e270040; // fmov s0,w2
             *p++=0x0e003800; // zip1 v0.8b,v0.8b,v0.8b
-            *p++=0x0e0c3c03; // umov w3,v0.s[1]
-            *p++=0x0e043c04; // umov w4,v0.s[0]
-            *p++=0xb9000023; *p++=0xb9000424;
-            *p++=0xb9000804; // final D2
+            *p++=0xbd000800; // str s0,[x0,#8] (final D2)
+            *p++=0x2e002000; // ext v0.8b,v0.8b,v0.8b,#4
+            *p++=0xfd000020; // str d0,[x1] (high word first)
         }
         // DBRA updates only the low word of D1 and leaves flags alone.
         *p++=0xb9400403; *p++=0x51000463; *p++=0x79000803;
@@ -240,8 +240,8 @@ struct MPixel {
         }
         if (page.failed || (!page.code && !compile(texture,masked))) return false;
         if (texture) { f[6]=value; f[10]+=masked?f[3]:f[11]; if (masked) f[5]=offset; }
-        else { f[4]=value; f[8]+=4; f[9]+=8; f[10]+=8; }
-        Word low=reinterpret_cast<Word(*)(Word*,Word*)>(page.code)(f,r.data);
+        else { f[8]+=4; f[9]+=8; f[10]+=8; }
+        Word low=reinterpret_cast<Word(*)(Word*,Word*,Word)>(page.code)(f,r.data,value);
         r.delta=low==65535?bytes:0;
         r.nz=texture?f[4]:f[2];
         if (masked) {
@@ -408,7 +408,7 @@ struct PPixel {
         return page.seal(p);
     }
     struct State {
-        Word addr[8], values[8], carry, cr, ctr;
+        Word addr[3], values[8], carry, cr, ctr;
         bool eight=false, packed=false;
         uint64_t previous, result;
         Word frame=0, length=0;
@@ -435,7 +435,8 @@ struct PPixel {
                 return;
             }
             if (eight) {
-                for (unsigned i=0;i<8;i++) host[addr[i]-base]=uint8_t(values[i]);
+                uint8_t *column=host+(addr[0]-base);
+                for (unsigned i=0;i<8;i++) column[320*i]=uint8_t(values[i]);
                 return;
             }
             if (!advance) {
@@ -458,7 +459,7 @@ struct PPixel {
                 return true;
             }
             if (eight) {
-                for (unsigned i=0;i<8;i++) if (host[addr[i]-base]!=values[i]) return false;
+                for (unsigned i=0;i<8;i++) if (host[addr[0]+320*i-base]!=values[i]) return false;
                 return true;
             }
             if (!advance) return host[addr[0]-base]==values[0] &&
@@ -512,7 +513,7 @@ struct PPixel {
             // RAM is contiguous, so checking both ends covers every store.
             Word first=f[12]+2560, last=first+7*320;
             if (last<first || !writable(first) || !writable(last)) return false;
-            for (unsigned i=0;i<8;i++) s.addr[i]=first+320*i;
+            s.addr[0]=first; // The verified stride is fixed by the matched block.
             if (page.failed || (!page.code && !compile_eight())) return false;
             s.carry=reinterpret_cast<Word(*)(Word*,const uint8_t*,const uint8_t*)>
                 (page.code)(f,host+(f[11]-base),host+(f[10]-base));

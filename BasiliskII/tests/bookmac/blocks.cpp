@@ -45,9 +45,10 @@ int main() {
         for (unsigned i=0;i<65536;i++) {
             Word f[16]={}, out[2];
             f[1]=0x12340000|i;
-            Word x=f[4]=rand();
+            Word x=Word(rand())^(Word(i)<<16);
+            f[4]=~x; // D4 must be updated from the input, even on the final DBRA.
             auto run=[&](MPixel &k) {
-                return reinterpret_cast<Word(*)(Word*,Word*)>(k.page.code)(f,out);
+                return reinterpret_cast<Word(*)(Word*,Word*,Word)>(k.page.code)(f,out,x);
             };
             assert(run(rows)==((i-1)&65535) && f[1]==(0x12340000|((i-1)&65535)));
             for (unsigned j=0;j<2;j++) {
@@ -261,8 +262,15 @@ int main() {
             assert(eight.run(PPixel::Eight,v,mem,0,sizeof mem,pages,s,false));
             assert(v[9]==x+2*v[4] && v[7]==count-8 && s.carry==(count>=8));
             assert(v[12]==17560);
+            for (unsigned j=0;j<8;j++) assert(v[PPixel::colour(j)]==expected[j]);
             s.commit(mem,0,false);
-            for (unsigned j=0;j<8;j++) assert(mem[17560+320*j]==expected[j]);
+            assert(s.matches(mem,0,false));
+            for (unsigned j=0;j<8;j++) {
+                assert(mem[17560+320*j]==expected[j]);
+                mem[17560+320*j]^=1;
+                assert(!s.matches(mem,0,false));
+                mem[17560+320*j]^=1;
+            }
         }
         {
             Word v[32]={};
