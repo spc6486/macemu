@@ -1567,6 +1567,12 @@ void m68k_do_execute (void)
 {
     uae_u32 pc;
     uae_u32 opcode;
+#if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER) && DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
+    // Selective rendering has its own dispatch above the general block
+    // cache. Avoid classifying every interpreted opcode in that mode.
+    static thread_local auto mode = a64leaf::mode();
+    const bool general_blocks = mode != a64leaf::Off && mode != a64leaf::Transfers;
+#endif
 #ifdef MACEMU_FIXED_WORK
     FixedWork bench(RAMBaseHost,RAMBaseMac,RAMSize);
     // move.l -4(a0,d2.l),d0 / add.l d0,d1 / eor.l d2,d1 /
@@ -1709,8 +1715,7 @@ void m68k_do_execute (void)
 		}
 	}
 	// Check the opcode class once before touching the block cache.
-	if (a64leaf::MBlock::entry(cft_map(opcode))) {
-		static thread_local auto mode = a64leaf::mode();
+	if (general_blocks && a64leaf::MBlock::entry(cft_map(opcode))) {
 		static thread_local a64leaf::LoopFilter filter;
 		const unsigned op = cft_map(opcode);
 		if (mode==a64leaf::Adaptive) {

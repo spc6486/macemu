@@ -648,6 +648,10 @@ void powerpc_cpu::execute(uint32 entry)
 	uint32 tick_return = 0;
 #endif
 	bool invalidated_cache = false;
+#if defined(MACEMU_ARM64_LEAF) && PPC_DECODE_CACHE && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
+	static thread_local auto mode = a64leaf::mode();
+	const bool general_blocks = mode != a64leaf::Off;
+#endif
 #ifdef MACEMU_FIXED_WORK
 	FixedWork bench(RAMBaseHost,RAMBase,RAMSize);
 	// lwzx / add / xor / mullw / addi / b start
@@ -850,7 +854,10 @@ void powerpc_cpu::execute(uint32 entry)
 				uint32 changed_code=0;
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
-				static thread_local auto mode = a64leaf::mode();
+				// The high bits identify a matched rendering loop. When only
+				// those loops are enabled, other blocks go straight to their
+				// decoded handlers. Retain the common interrupt and tick path.
+			  if (general_blocks || (bi->probes >> 5)) {
 				static thread_local a64leaf::PBlock integer_blocks[512];
 				a64leaf::PBlock *source=nullptr;
 				const uint8 *first_data=nullptr;
@@ -1318,6 +1325,7 @@ void powerpc_cpu::execute(uint32 entry)
 					}
 					break;
 				}
+			  }
 #endif
 				const int r = (bi->size-prefix) % 4;
 				di = bi->di + prefix + r;
