@@ -1064,3 +1064,82 @@ additional 16-iteration Duke run. It reported no mismatches. Both guests
 also responded after over 43 minutes of continuous HDMI standby and
 ran the recordings again. Keep this branch experimental. Hard limiting
 and between-run variation remain significant on the passively cooled Pi.
+
+### Selective dispatch and thermal trials, December 20–21, 2026
+
+These are BookMac development results. The deployed Basilisk II uses a
+separate interpreter build with synchronized indexed scans. SheepShaver
+production still uses a threaded scan. Only disposable disks ran the JIT.
+
+The first revision after d8e8e98d uses narrow loads for the DBRA counter
+and direct PPC vector lane stores for packed rows. In 12 interleaved
+pairs of eight million iterations, median 68K row time fell from 10.911
+to 10.784 ns and PPC packed time from 9.961 to 9.715 ns. Checksums
+matched. Small changes at this scale need confirmation in applications.
+
+The next revision skips general block classification on 68K when the
+mode does not use it. PPC bypasses the general cache for decoded blocks
+without a rendering match in selective mode. Pending interrupts, tick
+accounting, verification and the ordinary interpreter still run.
+
+#### Cost of dispatch
+
+Build both revisions with `MACEMU_FIXED_WORK` on a separate checkout,
+set `MACEMU_BENCH_EMPTY=1`, `MACEMU_MULTI_BLOCK=1`,
+`MACEMU_PIXEL_LOOPS=all` and `MACEMU_ARM64_LEAF=pixels`. Use a
+temporary HOME, matching ROM, dummy audio, no disks, no CD and only
+/dev/null as the floppy. Select `word` or `loop` with
+`MACEMU_BENCH_CASE`. Never install these benchmark binaries.
+Alternate the order of the old and new binaries.
+
+Median CPU milliseconds for two million iterations over six runs per
+cell are below. All 48 checksums matched. These non-rendering loops
+recorded zero native iterations by design. They isolate the cost paid
+when selected kernels do not apply. The control is 5e94c6d3.
+
+| Guest | Case | Before | After | CPU time saved |
+| --- | --- | ---: | ---: | ---: |
+| 68K | word | 108.77 | 94.47 | 13.1% |
+| 68K | loop | 164.33 | 139.02 | 15.4% |
+| PPC | word | 63.63 | 50.06 | 21.3% |
+| PPC | loop | 60.70 | 47.94 | 21.0% |
+
+#### Display and game behavior
+
+Keep `MACEMU_VBL_SCAN=1` in both arms. Compare JIT disabled with the
+selective pixels configuration above in the **same** executable. Mean
+of two opposite-order 30-second pairs of actual demo playback, using the
+median of seven changed texture strips per second in each window.
+
+| Guest and recording | Off | Pixels | Device W off / pixels |
+| --- | ---: | ---: | ---: |
+| Basilisk II Doom II | 32.42 | 31.62 | 9.43 / 9.38 |
+| Basilisk II Duke 3D | 46.90 | 50.03 | 9.78 / 9.91 |
+| SheepShaver Doom II | 30.22 | 30.61 | 9.40 / 9.44 |
+| SheepShaver Duke 3D | 47.13 | 46.85 | 10.04 / 9.91 |
+
+The two SheepShaver Duke pairs changed direction. The dispatch change
+alone improved Basilisk II Duke from 45.03 to 49.67 updates/s in the
+earlier comparison. SheepShaver Duke went from 49.48 to 46.90 in those
+pairs, with higher translated operation counts and variable presentation.
+Do not conflate additional guest operations with visible progress.
+Comparisons against production include different code paths. In
+particular, most of SheepShaver's 16–20% improvement over production
+was reproducible with synchronized scanning and translation disabled.
+
+The six verifier windows across the two changes covered 235,644,671
+pixel-loop iterations, with zero reported block or leaf errors. No
+production promotion follows from these results.
+
+#### Sustained rendering
+
+At normal ondemand settings the display-off kernel workload averaged
+5.01 W and completed 22.55 million sets/s before reaching the 84.8°C
+test limit after 183 seconds. A set is one iteration each of doubled
+rows, packed rows and eight-pixel columns. At a temporary 2.0 GHz ceiling
+it averaged 4.66 W and 18.96 million sets/s for the full 720 seconds.
+Starting temperatures and durations varied. This lower ceiling cut power
+but reduced work per joule. Both guests still encountered active limiting
+in 95-second Duke runs with HDMI on at 2.0 GHz. The 1.8 GHz run also
+limited in SheepShaver. Keep normal CPU settings and test game-specific
+efficiency with matched recording intervals.
