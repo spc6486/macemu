@@ -1,4 +1,4 @@
-// Exercise Basilisk II's SDL2 texture upload without a window or guest disk.
+// Exercise both emulators' SDL2 texture upload without a window or guest disk.
 // Build with function sections so only the presentation path is linked.
 #ifndef DATADIR
 #define DATADIR "."
@@ -15,7 +15,12 @@ int main()
 {
 	const unsigned w = 640, h = 480;
 	static uint8 live[w*h], shadow[w*h];
-	video_mode mode = {w, h, 0x80, VDEPTH_8BIT, w, 0};
+	VIDEO_MODE mode = {};
+	VIDEO_MODE_X = w;
+	VIDEO_MODE_Y = h;
+	VIDEO_MODE_ROW_BYTES = w;
+	using Depth = decltype(VIDEO_MODE_DEPTH);
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_8BIT);
 	the_buffer = live;
 	the_buffer_copy = shadow;
 	assert(SDL_Init(0) == 0);
@@ -55,9 +60,12 @@ int main()
 	assert(can_scan_at_vbl(mode, guest_surface));
 	assert(!can_scan_at_vbl(mode, host_surface));
 	assert(!can_scan_at_vbl(mode, nullptr));
-	mode.depth = VDEPTH_16BIT;
+	the_buffer_copy = nullptr;
 	assert(!can_scan_at_vbl(mode, guest_surface));
-	mode.depth = VDEPTH_8BIT;
+	the_buffer_copy = shadow;
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_16BIT);
+	assert(!can_scan_at_vbl(mode, guest_surface));
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_8BIT);
 	frame_skip = 2;
 	assert(!can_scan_at_vbl(mode, guest_surface));
 	frame_skip = 0;

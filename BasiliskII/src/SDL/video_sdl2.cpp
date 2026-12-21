@@ -916,7 +916,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 static int present_sdl_video(const VIDEO_MODE *scan_mode)
 {
-	if (scan_mode)
+	if (scan_mode && guest_surface)
 		update_display_static_bbox(*scan_mode, guest_surface);
 	// Expose and palette changes can queue damage on the event thread.
 	if (!sdl_update_video_mutex) return 0;
@@ -1057,7 +1057,7 @@ void driver_base::set_video_mode(int flags, int pitch)
 #endif
 }
 
-#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#ifndef USE_CPU_EMUL_SERVICES
 static bool vbl_scan_requested()
 {
 	const char *scan = getenv("MACEMU_VBL_SCAN");
@@ -1122,7 +1122,7 @@ void driver_base::init()
 	// Set frame buffer base
 	set_mac_frame_buffer(monitor, VIDEO_MODE_DEPTH, true);
 
-#if !defined(SHEEPSHAVER) && !defined(USE_CPU_EMUL_SERVICES)
+#ifndef USE_CPU_EMUL_SERVICES
 	// A direct 8-bit surface reads the guest's live pixels when presenting.
 	// Keep its damage snapshot and texture upload in the same interrupt.
 	scan_at_vbl = can_scan_at_vbl(mode, s) && vbl_scan_requested();
@@ -1817,7 +1817,7 @@ void VideoVBL(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 	
-	present_sdl_video();
+	present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL);
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)
