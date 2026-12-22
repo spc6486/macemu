@@ -134,6 +134,83 @@ inline PixelMode pixel_mode() {
     return on;
 }
 
+enum class SpanMode { Off, Combined, Only };
+inline SpanMode indexed_spans() {
+    static const SpanMode mode=[] {
+        const char *s=getenv("MACEMU_INDEXED_SPANS");
+        if (s && !strcmp(s,"only")) return SpanMode::Only;
+        if (s && !strcmp(s,"1")) return SpanMode::Combined;
+        return SpanMode::Off;
+    }();
+    return mode;
+}
+
+// Four MOVE.W / indexed MOVE.L / two stores groups followed by DBRA.
+// Stage all four table reads before writing either destination. Fall
+// back when a store could change a later read or the code being run.
+struct MSpan {
+    Page page;
+    static bool matches(const uint8_t *code) {
+        static const uint8_t group[]={0x30,0x18,0x2c,0x33,0x0c,0x00,
+                                      0x23,0x86,0x70,0x00,0x22,0xc6};
+        static const uint8_t tail[]={0x51,0xc9,0xff,0xce};
+        for (unsigned i=0;i<4;i++)
+            if (memcmp(code+i*12,group,12)) return false;
+        return !memcmp(code+48,tail,4);
+    }
+    bool compile() {
+        // X0 register file, X1 checked table pointers, X2 pending
+        // big-endian row, W3 last index (including D0's high half).
+        static const Word ops[]={
+            landing,0xa9401424,0xa9411c26, // LDP x4..x7
+            0xb9400084,0xb94000a5,0xb94000c6,0xb94000e7, // LDR
+            0x29001444,0x29011c46, // STP raw pixels
+            0x5ac008e7,0xb9001807,0xb9000003, // D6, D0
+            0x29441404,0x79400806,0x11002084,0x110040a5, // A0+8, A1+16
+            0x510004c6,0x29041404,0x79000806,ret // DBRA decrements D1.W
+        };
+        Word *start=page.begin(sizeof ops/sizeof *ops);
+        if (!start) return false;
+        memcpy(start,ops,sizeof ops);
+        return page.seal(start+sizeof ops/sizeof *ops);
+    }
+    struct Result { Word row,other; uint8_t pixels[16]; };
+    bool run(Word *f,const uint8_t *ram,Word base,Word size,Word pc,
+             Word frame,Word length,Result &r) {
+        if (!ram || size<4096+52 || base>~Word(0)-(size-1) ||
+            pc<base || (pc&1) || pc-base>size-52 || !matches(ram+(pc-base))) return false;
+        auto valid=[&](Word addr,Word width) {
+            return addr>=base && addr-base>=4096 && addr-base<=size-width;
+        };
+        auto output=[&](Word addr) {
+            return valid(addr,16) || (frame && length>=16 && addr>=frame &&
+                   addr-frame<=length-16 && addr<=~Word(0)-15);
+        };
+        r.row=f[9]; r.other=r.row+Word(int16_t(f[7]));
+        auto apart=[](Word a,Word n,Word dst) {
+            return a>=dst ? a-dst>=16 : dst-a>=n;
+        };
+        auto independent=[&](Word a,Word n) {
+            return apart(a,n,r.row) && apart(a,n,r.other);
+        };
+        if (((f[8]|r.row|r.other)&1) || !output(r.row) || !output(r.other) ||
+            !apart(r.row,16,r.other) || !independent(pc,52) ||
+            !valid(f[8],8) || !independent(f[8],8)) return false;
+        const uint8_t *entries[4], *in=ram+(f[8]-base);
+        Word index=0;
+        for (unsigned i=0;i<4;i++) {
+            index=(f[0]&0xffff0000u)|(Word(in[i*2])<<8)|in[i*2+1];
+            Word addr=f[11]+(index<<2);
+            if ((addr&1) || !valid(addr,4) || !independent(addr,4)) return false;
+            entries[i]=ram+(addr-base);
+        }
+        if (page.failed || (!page.code && !compile())) return false;
+        reinterpret_cast<void(*)(Word*,const uint8_t**,uint8_t*,Word)>(page.code)
+            (f,entries,r.pixels,index);
+        return true;
+    }
+};
+
 // DBRA rendering kernels. Check the full instruction stream on entry.
 // No store in the bounded batch may alias the matched code.
 struct MPixel {
@@ -251,6 +328,86 @@ struct MPixel {
             r.overflow=(r.data[1]>>28)&1;
         } else if (texture) r.x=r.data[1];
         return true;
+    }
+};
+
+// The two sign paths converge on the same fourteen-instruction sample.
+// A decoded three-word entry is just a hint. Revalidate all 88 bytes
+// in RAM, including the alternate branch, on every dispatch.
+struct PSample {
+    Page page;
+    static bool entry(Word first,Word second,Word last) {
+        return first==0x7fc32670 && second==0x5463003b && last==0x41800010;
+    }
+    static bool matches(const uint8_t *ram,Word base,Word size,Word pc) {
+        static const uint8_t code[]={
+            0x7f,0xc3,0x26,0x70, 0x54,0x63,0x00,0x3b, 0x41,0x80,0x00,0x10,
+            0x7c,0x63,0x58,0x2e, 0x7c,0x63,0x00,0xd0, 0x48,0x00,0x00,0x0c,
+            0x7c,0x63,0x00,0xd0, 0x7c,0x63,0x58,0x2e, 0x7f,0xde,0xea,0x14,
+            0x7c,0xbc,0x19,0xd6, 0x7c,0xdb,0x19,0xd6, 0x7c,0xb4,0x2a,0x14,
+            0x7c,0xd5,0x32,0x14, 0x84,0x9f,0xff,0xfc, 0x7c,0xa0,0xcc,0x30,
+            0x7c,0xd3,0xbc,0x30, 0x7c,0x03,0xc0,0x30, 0x7e,0x73,0xd2,0x14,
+            0x7c,0x03,0x98,0xae, 0x7c,0x04,0x00,0xae, 0x7c,0x12,0xb1,0xee,
+            0x42,0x00,0xff,0xac};
+        return ram && !(pc&3) && size>=4096+sizeof code && base<=~Word(0)-(size-1) &&
+               pc>=base && pc-base>=4096 && pc-base<=size-sizeof code &&
+               !memcmp(ram+(pc-base),code,sizeof code);
+    }
+    bool compile_sample() {
+        // W1 multiplier, X2 temporary output. Use 64-bit variable shifts
+        // of zero-extended words for PPC's six-bit counts, including
+        // counts 32..63 that produce zero in the low word.
+        static const Word ops[]={
+            landing,0x294d9404,0x294a1c06,0xb9405c08,0x294c2809,0xb940680b,
+            0x1b0118a5,0x1b011c86, // MADD r5,r6 (mod 2^32)
+            0x9aca24a4,0x9ac824c7, // LSRV x4,x7
+            0x0b0b00e7,0x9ac92088, // ADD r19, LSLV r3
+            0x29001845,0x29011c48,ret
+        };
+        Word *start=page.begin(sizeof ops/sizeof *ops);
+        if (!start) return false;
+        memcpy(start,ops,sizeof ops);
+        return page.seal(start+sizeof ops/sizeof *ops);
+    }
+    struct State { Word addr, value, carry, cr, ctr; };
+    // Requires a successful matches() on batch entry. No host addresses
+    // survive a lap. The store cannot alias any byte of the loop.
+    unsigned run(Word *f,const uint8_t *host,Word base,Word size,Word pc,
+                 const Word *decoded,State &s,bool so) {
+        Word dst=f[18]+f[22], next=f[31]-4;
+        if (dst<base || dst-base<4096 || dst-base>=size || dst-pc<88 ||
+            (decoded[dst>>17]&(1u<<((dst>>12)&31)))) return 0;
+        // SRAWI #4, RLWINM. and BLT select two different signed
+        // lookup paths. Negation and addition wrap modulo 2^32.
+        Word old=f[30], offset=Word(int32_t(old)>>4)&~3u;
+        bool neg=old>>31;
+        auto entry=ram_word(host,base,size,f[11]+(neg?-offset:offset));
+        auto table=ram_word(host,base,size,next);
+        if (!entry || !table) return 0;
+        Word factor,colours,tmp[4];
+        memcpy(&factor,entry,4);
+        memcpy(&colours,table,4);
+        factor=__builtin_bswap32(factor);
+        if (!neg) factor=-factor;
+        colours=__builtin_bswap32(colours);
+        if (page.failed || (!page.code && !compile_sample())) return 0;
+        reinterpret_cast<void(*)(const Word*,Word,Word*)>(page.code)(f,factor,tmp);
+        auto readable=[&](Word a) { return a>=base && a-base>=4096 && a-base<size; };
+        Word src=tmp[2]+tmp[3];
+        if (!readable(src)) return 0;
+        Word palette=colours+host[src-base];
+        if (!readable(palette)) return 0;
+        // Both LBZXs target r0. No architectural state changes until
+        // every reference has passed its guard.
+        f[0]=host[palette-base]; f[3]=tmp[2]; f[4]=colours;
+        f[5]=tmp[0]; f[6]=tmp[1]; f[18]=dst; f[19]=tmp[3];
+        f[30]+=f[29]; f[31]=next;
+        s.addr=dst; s.value=f[0];
+        s.carry=neg && (old&15);
+        Word field=(neg?8u:offset?4u:2u)|Word(so);
+        s.cr=(s.cr&0x0fffffffu)|(field<<28);
+        --s.ctr;
+        return neg?19:20;
     }
 };
 

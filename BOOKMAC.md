@@ -453,6 +453,15 @@ The default remains off.
 | 1 | 68K indexed textures and doubled rows, PPC texture steps, palette columns, affine steps and packed display rows |
 | all | Also enable 68K masked columns, PPC paired stores and the PPC word-store loop |
 
+With `MACEMU_PIXEL_LOOPS=all`, set `MACEMU_INDEXED_SPANS=1` to add
+the 68K indexed double-row and PPC signed texture sample loops.
+Use `MACEMU_INDEXED_SPANS=only` to isolate those two paths. Unset it
+to retain the earlier pixel selection. Each setting needs a new process.
+Use `MACEMU_ARM64_LEAF=verify` with `MACEMU_MULTI_BLOCK=1` first.
+Check the `span_loops` delta during Duke 3D and require zero `block_errors`
+and `leaf_errors`. A zero delta is a coverage miss. Compare presentation
+and power in separate runs with `MACEMU_ARM64_LEAF=pixels`.
+
 Use all for the selective configuration measured in the latest trials.
 For the interpreter baseline set MACEMU_ARM64_LEAF=0 and
 MACEMU_MULTI_BLOCK=0. Keep the binary, game recording, governor,

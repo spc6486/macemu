@@ -1143,3 +1143,84 @@ but reduced work per joule. Both guests still encountered active limiting
 in 95-second Duke runs with HDMI on at 2.0 GHz. The 1.8 GHz run also
 limited in SheepShaver. Keep normal CPU settings and test game-specific
 efficiency with matched recording intervals.
+
+### Indexed rendering on BookMac, 22 December 2026
+
+Keep both JIT paths experimental. The strongest result was Basilisk II in
+Duke 3D. SheepShaver processed more paired stores, but its display updates
+varied widely. Doom II did not enter either new kernel.
+
+Used disposable System 7.5.5 copies, read-only games, the normal 600–2400
+MHz ondemand policy, 10% volume and cooldowns. Each comparison used
+the same executable with synchronized scanning forced on in both arms.
+Off disables translation. Earlier uses selective pixel translation with
+all previous kernels. Expanded adds the indexed spans. The 68K path
+matches a four-way indexed double-row transfer ending in DBRA. The PPC
+path checks both signed lookup paths and the shared multiply, shift,
+palette and store loop, with an interrupt check after each iteration.
+It replaces a partial PPC translation that lost visible updates.
+
+#### Visible output in running demos
+
+Pooled two opposite-order windows per condition. Each window counted
+the median number of changes across seven texture strips at presentation.
+This measures visible change, not the game's internal frame counter.
+Power is mean whole-device output reported by Battery Monitor on AC.
+Energy equals time times mean watts per window. Duke 3D Demo 1 used
+16-second windows and Doom II attract mode used 22 seconds.
+
+| Guest and game | Updates/s off | Expanded | W off | Expanded | Updates/J off | Expanded |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Basilisk II Duke | 46.78 | 51.19 | 9.92 | 9.86 | 4.72 | 5.19 |
+| SheepShaver Duke | 49.28 | 47.78 | 9.87 | 9.89 | 5.00 | 4.83 |
+| Basilisk II Doom | 32.62 | 31.69 | 9.14 | 9.18 | 3.57 | 3.45 |
+| SheepShaver Doom | 31.49 | 31.80 | 9.42 | 9.44 | 3.34 | 3.37 |
+
+Earlier Duke results in the same binaries were 50.38 updates/s and
+5.05 updates/J for Basilisk II, 47.50 and 4.82 for SheepShaver. The new
+paths alone produced 48.60 and 4.89, then 46.10 and 4.87 respectively.
+SheepShaver's two off runs ranged from 45.78 to 52.78 updates/s. Its
+expanded runs ranged from 47.53 to 48.03. The direction changed with
+run order. No final visible-output window flagged limiting or an audio
+underrun. Short runs do not establish sustained thermal stability.
+
+#### Guest rendering work
+
+Separate instrumented runs counted the same guest work with translation
+off and on. Count each full matched 68K indexed group on entry, including
+interpreter fallbacks. For PPC count each 13-instruction packed row group
+on dispatch and add every additional completed packed lap in the batch.
+This measures rendering volume for a moving scene. It cannot distinguish
+overdraw or establish how many distinct game frames reached the display.
+Compare only within a row. The extra probes can change timing.
+
+| Duke 3D work unit | Off /s | Earlier /s | Expanded /s | Off /J | Earlier /J | Expanded /J |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 68K paired 16-byte rows | 439525 | 493192 | 541936 | 45944 | 51468 | 56744 |
+| PPC paired 8-byte rows | 1409331 | 1546492 | 1779043 | 143729 | 160758 | 175639 |
+
+One earlier PPC window flagged the soft thermal limit. Neither off nor
+expanded did. Expanded PPC consumed 10.13 W versus 9.81 W off in this
+instrumented series. More rendering work per joule did not imply lower
+instantaneous power. The next PPC test should correlate completion of
+whole guest frames with the synchronized scan.
+
+#### Fixed Finder work and verification
+
+Timed Finder Duplicate in a RAM-backed guest disk, from Command-D to
+a process write delta of 448,566,825 bytes. Two copies per boot, two
+boots per condition in opposite order. All 16 data forks matched the
+source SHA-256 after clean shutdown. Integrated timestamped whole-device
+power over each copy using nearest samples. These short copies, especially
+the roughly 1.3-second 68K runs, give coarse energy estimates.
+
+| Guest | MiB/s off | Expanded | MiB/J off | Expanded |
+| --- | ---: | ---: | ---: | ---: |
+| Basilisk II | 329.38 | 331.64 | 35.44 | 36.10 |
+| SheepShaver | 89.65 | 91.82 | 9.67 | 10.20 |
+
+The new kernels ran zero times in Finder. An earlier series moved in
+the opposite direction. Treat this as a correctness and overhead check.
+The final isolated and combined Duke verifier runs compared 11,265,680
+68K and 17,976,562 PPC iterations with their interpreters. No block
+or leaf mismatches were reported. No production change is recommended.

@@ -9,6 +9,104 @@
 using namespace a64leaf;
 int main() {
     setenv("MACEMU_MULTI_BLOCK","1",1);
+    std::mt19937 span_random(755);
+    {
+        uint8_t ram[16384]={}, *code=ram+sizeof ram-52;
+        const uint8_t group[]={0x30,0x18,0x2c,0x33,0x0c,0,0x23,0x86,0x70,0,0x22,0xc6};
+        const uint8_t tail[]={0x51,0xc9,0xff,0xce};
+        for (unsigned i=0;i<4;i++) memcpy(code+12*i,group,12);
+        memcpy(code+48,tail,4);
+        assert(MSpan::matches(code));
+        for (unsigned i=0;i<52;i++) {
+            code[i]^=1; assert(!MSpan::matches(code)); code[i]^=1;
+        }
+        MSpan k;
+        MSpan::Result r;
+        Word f[16]={}, pc=sizeof ram-52;
+        auto run=[&]() { return k.run(f,ram,0,sizeof ram,pc,0,0,r); };
+        for (unsigned i=0;i<4096;i++) {
+            Word hi=Word(span_random())&0xffff0000, count=i==0?0x12340000:Word(span_random());
+            f[0]=hi|7; f[1]=count; f[7]=i%2?320:-320;
+            f[8]=4096; f[9]=5120; f[11]=8192-(hi<<2);
+            uint8_t expected[16];
+            for (unsigned j=0;j<4;j++) {
+                unsigned index=j*256+(span_random()&255);
+                ram[4096+j*2]=index>>8; ram[4097+j*2]=index;
+                for (unsigned a=0;a<4;a++)
+                    expected[4*j+a]=ram[8192+4*index+a]=span_random();
+            }
+            assert(run() && r.row==5120 && r.other==5120+f[7]);
+            assert(!memcmp(expected,r.pixels,16));
+            Word last; memcpy(&last,expected+12,4);
+            assert(f[6]==__builtin_bswap32(last) && f[0]==(hi|768|ram[4103]));
+            assert(f[1]==((count&0xffff0000)|uint16_t(count-1)) && f[8]==4104 && f[9]==5136);
+        }
+        f[0]=0; f[7]=320; f[8]=4096; f[11]=8192;
+        auto reject=[&]() {
+            Word saved[16]; memcpy(saved,f,sizeof f);
+            assert(!run() && !memcmp(saved,f,sizeof f));
+        };
+        f[9]=pc; reject(); f[9]=4102; reject();
+        f[9]=8192+4*ram[4097]; reject();
+        f[9]=5000; f[7]=8; reject();
+        f[7]=320; f[8]=sizeof ram-6; reject();
+        f[8]=4096; f[11]=sizeof ram-2; reject();
+        f[11]=8192; pc+=2; reject();
+    }
+    {
+        struct Insn { Word opcode; };
+        Insn code[]={{0x7fc32670},{0x5463003b},{0x41800010},
+            {0x7c63582e},{0x7c6300d0},{0x4800000c},{0x7c6300d0},{0x7c63582e},{0x7fdeea14},{0x7cbc19d6},
+            {0x7cdb19d6},{0x7cb42a14},{0x7cd53214},{0x849ffffc},{0x7ca0cc30},
+            {0x7cd3bc30},{0x7c03c030},{0x7e73d214},{0x7c0398ae},{0x7c0400ae},
+            {0x7c12b1ee},{0x4200ffac}};
+        PSample k;
+        uint8_t mem[32768]={};
+        Word pages[1]={}, pc=sizeof mem-88;
+        for (unsigned j=0;j<22;j++) {
+            Word be=__builtin_bswap32(code[j].opcode);
+            memcpy(mem+pc+4*j,&be,4);
+        }
+        assert(k.matches(mem,0,sizeof mem,pc));
+        assert(!k.matches(mem,0,sizeof mem-1,pc));
+        for (unsigned j=0;j<88;j++) {
+            mem[pc+j]^=1; assert(!k.matches(mem,0,sizeof mem,pc)); mem[pc+j]^=1;
+        }
+        for (unsigned i=0;i<8192;i++) {
+            Word f[32], v[32];
+            for (auto &a:f) a=span_random();
+            if (i<256) f[30]=i-128;
+            bool neg=f[30]>>31;
+            Word magnitude=neg?(-f[30]+63)/64:f[30]/64;
+            Word factor=span_random();
+            f[11]=4096-4*magnitude; f[31]=4104; f[18]=24576-f[22];
+            Word be=__builtin_bswap32(neg?factor:-factor); memcpy(mem+4096,&be,4);
+            be=__builtin_bswap32(16384u); memcpy(mem+4100,&be,4);
+            auto right=[](Word x,Word s) { return (s&32)?0u:x>>(s&31); };
+            Word x=f[20]+factor*f[28], y=f[21]+factor*f[27];
+            Word tx=(f[24]&32)?0u:right(x,f[25])<<(f[24]&31);
+            Word ty=right(y,f[23]);
+            f[26]=8192-tx-ty;
+            mem[8192]=span_random(); mem[16384+mem[8192]]=span_random();
+            memcpy(v,f,sizeof f);
+            v[0]=mem[16384+mem[8192]]; v[3]=tx; v[4]=16384; v[5]=x; v[6]=y;
+            v[18]=24576; v[19]=ty+f[26]; v[30]+=f[29]; v[31]-=4;
+            PSample::State s{};
+            s.cr=5; s.carry=1; s.ctr=i;
+            auto run=[&]() { return k.run(f,mem,0,sizeof mem,pc,pages,s,i&1); };
+            Word saved[32]; memcpy(saved,f,sizeof f);
+            pages[0]=1<<6; assert(!run()); pages[0]=0;
+            f[26]-=8192; assert(!run()); f[26]+=8192;
+            mem[4100]=1; assert(!run()); mem[4100]=0;
+            f[31]++; assert(!run()); f[31]--;
+            f[18]=pc+8-f[22]; assert(!run()); f[18]=saved[18];
+            assert(!memcmp(saved,f,sizeof f) && s.ctr==i);
+            assert(run()==(neg?19:20) && !memcmp(f,v,sizeof f));
+            Word field=(neg?8u:magnitude?4u:2u)|(i&1);
+            assert(s.ctr==i-1 && s.cr==((field<<28)|5) && s.carry==(neg && (saved[30]&15)));
+            assert(s.addr==24576 && s.value==v[0]);
+        }
+    }
     std::mt19937 rand(755);
     for (unsigned op=0;op<65536;op++)
         assert(MBlock::entry(op)==(MBlock::indexed(op) || MBlock::displaced(op) ||

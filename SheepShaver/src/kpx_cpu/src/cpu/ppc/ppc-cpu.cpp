@@ -64,7 +64,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long span_loops, more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -808,7 +808,12 @@ void powerpc_cpu::execute(uint32 entry)
 					(bi->size>=5 && (op>>26==34 || op>>26==40 || op>>26==42)) ||
 					(bi->size>=6 && a64leaf::PBlock::arithmetic_entry(op))) bi->probes|=4;
 				if (a64leaf::multi_enabled() && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off) {
-					unsigned kind=a64leaf::PPixel::classify(bi->di,bi->size);
+					auto spans=a64leaf::indexed_spans();
+					unsigned kind=spans==a64leaf::SpanMode::Only?0:
+						a64leaf::PPixel::classify(bi->di,bi->size);
+					if (bi->size==3 && a64leaf::PSample::entry(op,next,bi->di[2].opcode) &&
+						a64leaf::pixel_mode()==a64leaf::PixelMode::All && spans!=a64leaf::SpanMode::Off)
+						kind=a64leaf::PPixel::Kinds; // guarded multi-block sample
 					bool extra=kind==a64leaf::PPixel::Advance || kind==a64leaf::PPixel::Pair;
 					if (!extra || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)
 						bi->probes|=kind<<5;
@@ -869,73 +874,125 @@ void powerpc_cpu::execute(uint32 entry)
 				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control &&
 					(a64leaf::pixels_only() || mode==a64leaf::Native || mode==a64leaf::Verify) &&
 					!is_logging() && spcflags().empty()) {
-					static thread_local a64leaf::PPixel kernels[a64leaf::PPixel::Kinds];
-					bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
-					uint32 shadow[32], *file=regs().gpr;
-					if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
-					a64leaf::PPixel::State state;
-					state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
-					if (kind==a64leaf::PPixel::Pack) {
-						memcpy(&state.previous,regs().fpr,8);
-						if (screen_base && cur_mode>=0) {
-							const auto &v=VModes[cur_mode];
-							if (v.viYsize && v.viRowBytes<=(~uint32(0)-screen_base)/v.viYsize) {
-								state.frame=screen_base;
-								state.length=v.viRowBytes*v.viYsize;
-								state.display=vm_do_get_real_address(screen_base);
-							}
-						}
-					}
-					bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
-					// Only repeat complete self-edges. Each iteration validates
-					// new addresses and commits before polling for interrupts.
-					// Only the complete packed-row self-edge may take the
-					// longer path. Test pending interrupts after every row.
-					static const unsigned pack_limit=[] {
-						const char *s=getenv("MACEMU_PACK_BATCH");
-						return s && !strcmp(s,"16") ? 16u : 8u;
-					}();
-					const unsigned limit=kind==a64leaf::PPixel::Pack ? pack_limit : 8;
-					unsigned laps=0;
-					while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
-							decoded_pages,state,xer().get_so()!=0)) {
-						prefix=bi->size;
-						bool again=advance?file[0]!=0:state.ctr!=0;
-						uint32 out=column?pc()-4:pc()+(again?0:4*prefix);
-						if (verify) {
-							for (unsigned i=0;i<prefix;i++)
-								bi->di[i].execute(this,bi->di[i].opcode);
-							if (pc()!=out || ctr()!=state.ctr || cr().get()!=state.cr ||
-								uint32(xer().get_ca())!=state.carry ||
-								memcmp(file,regs().gpr,sizeof shadow) ||
-								(state.packed && memcmp(&state.result,regs().fpr,8)) ||
-								!state.matches(RAMBaseHost,RAMBase,advance)) {
-								++block_errors;
-								mode=a64leaf::Off;
-							}
-						} else {
-							state.commit(RAMBaseHost,RAMBase,advance);
-							if (state.packed) memcpy(regs().fpr,&state.result,8);
-							ctr()=state.ctr;
-							cr().set(state.cr);
-							xer().set_ca(state.carry);
-							pc()=out;
-						}
-						more_loops+=state.packed;
-						++pixel_loops;
-						render_ops+=prefix;
-						block_ops+=prefix;
-						++conditional_ops;
-						if (laps) {
-							++pixel_candidates;
-							chained_ops+=prefix;
+					if (kind==a64leaf::PPixel::Kinds) {
+						static thread_local a64leaf::PSample sample;
+						const uint32 start=pc();
+						const bool verify=mode==a64leaf::Verify;
+						if (sample.matches(RAMBaseHost,RAMBase,RAMSize,start)) {
+							uint32 shadow[32], *file=regs().gpr;
+							if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+							a64leaf::PSample::State state{};
+							state.cr=cr().get(); state.ctr=ctr();
+							// No pending interrupt may cross a completed lap.
+							for (unsigned lap=0;lap<8;lap++) {
+								unsigned count=sample.run(file,RAMBaseHost,RAMBase,RAMSize,
+									start,decoded_pages,state,xer().get_so()!=0);
+								if (!count) break;
+								prefix=bi->size;
+								uint32 out=start+(state.ctr?0:88);
+								if (verify) {
+									// Follow the real branch decisions with the decoder.
+									// Stop at the final BDNZ even on a length mismatch.
+									unsigned executed=0;
+									while (executed<20 && pc()-start<88) {
+										uint32 at=pc(), word=vm_read_memory_4(at);
+										decode(word)->execute(this,word);
+										++executed;
+										if (at==start+84) break;
+									}
+									if (executed!=count || pc()!=out || ctr()!=state.ctr ||
+										cr().get()!=state.cr || uint32(xer().get_ca())!=state.carry ||
+										memcmp(file,regs().gpr,sizeof shadow) ||
+										RAMBaseHost[state.addr-RAMBase]!=state.value) {
+										++block_errors;
+										mode=a64leaf::Off;
+										break;
+									}
+								} else {
+									RAMBaseHost[state.addr-RAMBase]=uint8_t(state.value);
+									ctr()=state.ctr; cr().set(state.cr);
+									xer().set_ca(state.carry); pc()=out;
+								}
+								++span_loops; ++pixel_loops;
+								if (lap) ++pixel_candidates;
+								render_ops+=count; block_ops+=count;
+								chained_ops+=count-(lap?0:prefix);
+								conditional_ops+=2;
 #ifdef MACEMU_COUNT_GUEST
-							guest_executed+=prefix;
+								guest_executed+=count-(lap?0:prefix);
 #endif
+								if (!state.ctr || !spcflags().empty()) break;
+							}
 						}
-						if (++laps==limit || column || !again || !spcflags().empty() ||
-							(verify && mode==a64leaf::Off)) break;
-						if (state.packed) state.previous=state.result;
+					} else {
+						static thread_local a64leaf::PPixel kernels[a64leaf::PPixel::Kinds];
+						bool verify=mode==a64leaf::Verify, advance=kind==a64leaf::PPixel::Advance;
+						uint32 shadow[32], *file=regs().gpr;
+						if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+						a64leaf::PPixel::State state;
+						state.cr=cr().get(); state.ctr=ctr(); state.carry=xer().get_ca();
+						if (kind==a64leaf::PPixel::Pack) {
+							memcpy(&state.previous,regs().fpr,8);
+							if (screen_base && cur_mode>=0) {
+								const auto &v=VModes[cur_mode];
+								if (v.viYsize && v.viRowBytes<=(~uint32(0)-screen_base)/v.viYsize) {
+									state.frame=screen_base;
+									state.length=v.viRowBytes*v.viYsize;
+									state.display=vm_do_get_real_address(screen_base);
+								}
+							}
+						}
+						bool column=kind==a64leaf::PPixel::Column || kind==a64leaf::PPixel::Eight;
+						// Only repeat complete self-edges. Each iteration validates
+						// new addresses and commits before polling for interrupts.
+						// Only the complete packed-row self-edge may take the
+						// longer path. Test pending interrupts after every row.
+						static const unsigned pack_limit=[] {
+							const char *s=getenv("MACEMU_PACK_BATCH");
+							return s && !strcmp(s,"16") ? 16u : 8u;
+						}();
+						const unsigned limit=kind==a64leaf::PPixel::Pack ? pack_limit : 8;
+						unsigned laps=0;
+						while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+								decoded_pages,state,xer().get_so()!=0)) {
+							prefix=bi->size;
+							bool again=advance?file[0]!=0:state.ctr!=0;
+							uint32 out=column?pc()-4:pc()+(again?0:4*prefix);
+							if (verify) {
+								for (unsigned i=0;i<prefix;i++)
+									bi->di[i].execute(this,bi->di[i].opcode);
+								if (pc()!=out || ctr()!=state.ctr || cr().get()!=state.cr ||
+									uint32(xer().get_ca())!=state.carry ||
+									memcmp(file,regs().gpr,sizeof shadow) ||
+									(state.packed && memcmp(&state.result,regs().fpr,8)) ||
+									!state.matches(RAMBaseHost,RAMBase,advance)) {
+									++block_errors;
+									mode=a64leaf::Off;
+								}
+							} else {
+								state.commit(RAMBaseHost,RAMBase,advance);
+								if (state.packed) memcpy(regs().fpr,&state.result,8);
+								ctr()=state.ctr;
+								cr().set(state.cr);
+								xer().set_ca(state.carry);
+								pc()=out;
+							}
+							more_loops+=state.packed;
+							++pixel_loops;
+							render_ops+=prefix;
+							block_ops+=prefix;
+							++conditional_ops;
+							if (laps) {
+								++pixel_candidates;
+								chained_ops+=prefix;
+#ifdef MACEMU_COUNT_GUEST
+								guest_executed+=prefix;
+#endif
+							}
+							if (++laps==limit || column || !again || !spcflags().empty() ||
+								(verify && mode==a64leaf::Off)) break;
+							if (state.packed) state.previous=state.result;
+						}
 					}
 				} else if (expanded && (bi->probes&1) && !is_logging()) {
 					static thread_local a64leaf::TransferBlock transfers[256];

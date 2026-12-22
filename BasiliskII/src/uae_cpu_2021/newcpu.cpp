@@ -58,7 +58,7 @@ static void profile_guest(unsigned key, unsigned family)
 #endif
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
-unsigned long more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long span_loops, more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1649,8 +1649,56 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
+	if (cft_map(opcode)==0x3018 && a64leaf::indexed_spans()!=a64leaf::SpanMode::Off &&
+		a64leaf::multi_enabled() &&
+		a64leaf::pixel_mode()==a64leaf::PixelMode::All &&
+		CPUType>=2 && !regs.spcflags && !regs.t0 && !regs.t1 && emulated_ticks<65512) {
+		static thread_local auto spans=a64leaf::pixels_only()?a64leaf::Native:a64leaf::mode();
+		static thread_local a64leaf::MSpan kernel;
+		if (spans==a64leaf::Native || spans==a64leaf::Verify) {
+			bool verify=spans==a64leaf::Verify;
+			uint32 shadow[16], *file=regs.regs, x=GET_XFLG();
+			if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+			uint32 frame=0, length=0;
+			if (!VideoMonitors.empty()) {
+				auto *display=VideoMonitors.front();
+				const auto &v=display->get_current_mode();
+				frame=display->get_mac_frame_base();
+				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
+			}
+			a64leaf::MSpan::Result r;
+			if (kernel.run(file,RAMBaseHost,RAMBaseMac,RAMSize,pc,frame,length,r)) {
+				uint32 out=pc+(uint16_t(file[1])==0xffff?52:0);
+				if (verify) {
+					for (unsigned i=0;i<17;i++) {
+						unsigned raw=cft_map(ReadMacInt16(m68k_getpc()));
+						(*cpufunctbl[raw])(raw);
+					}
+					if (memcmp(file,regs.regs,sizeof shadow) || out!=m68k_getpc() ||
+						GET_XFLG()!=x || GET_NFLG()!=(file[6]>>31) || GET_ZFLG()!=(!file[6]) ||
+						GET_VFLG() || GET_CFLG() || memcmp(Mac2HostAddr(r.row),r.pixels,16) ||
+						memcmp(Mac2HostAddr(r.other),r.pixels,16)) {
+						++block_errors; spans=a64leaf::Off;
+					}
+				} else {
+					memcpy(Mac2HostAddr(r.other),r.pixels,16);
+					memcpy(Mac2HostAddr(r.row),r.pixels,16);
+					SET_NFLG(file[6]>>31); SET_ZFLG(!file[6]); SET_VFLG(0); SET_CFLG(0);
+					m68k_setpc(out);
+				}
+				++span_loops; ++pixel_loops;
+				block_ops+=17;
+				emulated_ticks+=16;
+#ifdef MACEMU_COUNT_GUEST
+				guest_executed+=16;
+#endif
+				goto block_done;
+			}
+		}
+	}
 	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31 || cft_map(opcode)==0x2a02) &&
-		a64leaf::multi_enabled() && !regs.spcflags && !regs.t0 && !regs.t1 &&
+		a64leaf::multi_enabled() && a64leaf::indexed_spans()!=a64leaf::SpanMode::Only &&
+		!regs.spcflags && !regs.t0 && !regs.t1 &&
 		emulated_ticks<65512 && CPUType>=2 && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off &&
 		(cft_map(opcode)!=0x2a02 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)) {
 		static thread_local auto pixels=a64leaf::pixels_only()?a64leaf::Native:a64leaf::mode();
