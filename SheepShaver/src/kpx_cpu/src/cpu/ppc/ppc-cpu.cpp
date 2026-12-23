@@ -1452,7 +1452,7 @@ void powerpc_cpu::execute(uint32 entry)
                     vm_read_memory_4(RAMBase+8192)!=regs().gpr[6])) _Exit(6);
                 if (bench.floating && (fpr(5)!=-fpr(6) || (fpscr()&0x1f000)!=0x4000)) _Exit(7);
                 if (bench.multi && (pc()==bench.start_pc+16 || (bench.trace && pc()==bench.start_pc+40))) {
-                    bi=my_block_cache.find(pc());
+                    bi=my_block_cache.find_for_dispatch(pc());
                     if (!bi) break;
                     continue;
                 }
@@ -1461,7 +1461,7 @@ void powerpc_cpu::execute(uint32 entry)
                     // Diskless tests have no guest interrupt handler. Consume
                     // pending notifications only at a complete lap boundary.
                     spcflags().clear(SPCFLAG_CPU_TRIGGER_INTERRUPT | SPCFLAG_CPU_HANDLE_INTERRUPT);
-                    bi=my_block_cache.find(pc());
+                    bi=my_block_cache.find_for_dispatch(pc());
                     if (!bi) break;
                 }
 				continue;
@@ -1509,8 +1509,14 @@ void powerpc_cpu::execute(uint32 entry)
 					}
 				}
 
-				if ((bi->pc != pc()) && ((bi = my_block_cache.find(pc())) == NULL))
-					break;
+				if (bi->pc != pc()) {
+#ifdef MACEMU_ARM64_LEAF
+					bi = my_block_cache.find_for_dispatch(pc());
+#else
+					bi = my_block_cache.find(pc());
+#endif
+					if (!bi) break;
+				}
 			}
 		}
 #else

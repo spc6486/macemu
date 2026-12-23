@@ -31,13 +31,25 @@ int main()
 					cache.add_to_cl_list(b);
 					cache.add_to_active_list(b);
 				}
+				// Each collision must promote the matching live descriptor.
+				for (uintptr x : {pc, pc+131072, pc}) {
+					auto hit = cache.find_for_dispatch(x);
+					if (!hit || hit->pc != x || hit != cache.fast_find(x)) ++failed;
+					++total;
+				}
 				uintptr lo = pc+offset, hi = lo+len;
 				cache.clear_range(lo, hi);
 				for (uintptr x : {pc, pc+131072}) {
 					bool overlap = len && hi>x && lo<x+20;
-					if (overlap != !cache.find(x)) ++failed;
+					auto hit = cache.find_for_dispatch(x);
+					if (overlap != !hit || hit != cache.find(x)) ++failed;
 					++total;
 				}
+				// Match the complete invalidation sequence in powerpc_cpu.
+				cache.clear();
+				cache.initialize();
+				if (cache.find_for_dispatch(pc) || cache.find_for_dispatch(pc+131072)) ++failed;
+				++total;
 			}
 		}
 	}

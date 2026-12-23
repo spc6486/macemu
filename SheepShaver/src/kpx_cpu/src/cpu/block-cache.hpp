@@ -62,6 +62,14 @@ public:
 	void clear_range(uintptr start, uintptr end);
 	block_info *fast_find(uintptr pc);
 	block_info *find(uintptr pc);
+	// Keep the bucket-head hit in the dispatch loop. The full search
+	// promotes colliding blocks as usual. Never retain a successor across
+	// an instruction, a callback or a cache invalidation.
+	block_info *find_for_dispatch(uintptr pc) {
+		if (block_info *hit = fast_find(pc))
+			return hit;
+		return find(pc);
+	}
 
 	void remove_from_cl_list(block_info *bi);
 	void remove_from_list(block_info *bi);
