@@ -176,9 +176,12 @@ struct MSpan {
     }
     struct Result { Word row,other; uint8_t pixels[16]; };
     bool run(Word *f,const uint8_t *ram,Word base,Word size,Word pc,
-             Word frame,Word length,Result &r) {
+             Word frame,Word length,Result &r,bool repeat=false) {
+        // A repeated DBRA can skip the opcode match only within this
+        // dispatch. The output guards exclude the whole instruction range.
         if (!ram || size<4096+52 || base>~Word(0)-(size-1) ||
-            pc<base || (pc&1) || pc-base>size-52 || !matches(ram+(pc-base))) return false;
+            pc<base || (pc&1) || pc-base>size-52 ||
+            (!repeat && !matches(ram+(pc-base)))) return false;
         auto valid=[&](Word addr,Word width) {
             return addr>=base && addr-base>=4096 && addr-base<=size-width;
         };
@@ -754,6 +757,77 @@ struct PPixel {
         }
         --s.ctr;
         return true;
+    }
+};
+
+// Translate the repeated 13-instruction packed-row body as one leaf.
+// Only enter when all inputs are in RAM and both output spans are in a
+// distinct live framebuffer. The scalar path remains the fallback.
+struct PPackedBatch {
+    Page page;
+    static const unsigned capacity=16;
+    struct Scratch {
+        uint8_t top[8*capacity], bottom[8*capacity], tmp[8];
+    };
+    bool compile() {
+        // X0 GPRs, X1 source, X2/X3 rows, X4 guest scratch, X5 flags,
+        // X6 raw FPR0, W7 limit. Keep the previous LFD payload in V1
+        // in guest byte order. Never use floating-point arithmetic.
+        static const Word ops[]={
+            landing, 0x2a1f03e8,0xfd4000c1,0x0e200821, // count=0, LDR D1, REV64
+            0x88dffca9,0x35000169, // LDAR W9,[X5], CBNZ finish
+            0xbc404420,0x1e26000a,0x0e003800, // LDR S0 post, FMOV W10, ZIP1
+            0xfc008441,0xfd000080,0xfc008461, // previous row, new scratch, previous row
+            0x0ea01c01,0x11000508,0x6b07011f,0x54fffea3, // V1=V0, ++count, B.LO
+            0x340000e8,0x5ac0094a,0x0e200821, // skip empty, REV W10, REV64
+            0xb900280a,0xbd002c01,0x0d009001,0xfd0000c1, // r10,r11,r0,FPR0
+            0x2a0803e0,ret
+        };
+        Word *start=page.begin(sizeof ops/sizeof *ops);
+        if (!start) return false;
+        memcpy(start,ops,sizeof ops);
+        return page.seal(start+sizeof ops/sizeof *ops);
+    }
+    unsigned run(Word *f,uint8_t *ram,Word base,Word size,const Word *decoded,
+                 PPixel::State &s,const Word *pending,unsigned limit,Scratch *shadow) {
+        unsigned n=s.ctr<limit?s.ctr:limit;
+        if (n<2 || n>capacity || !ram || !pending || !decoded ||
+            size<4096+4*n || base>~Word(0)-(size-1) || !s.display || !s.frame ||
+            s.length<8*n || s.frame>~Word(0)-(s.length-1) ||
+            (base<=s.frame ? s.frame-base<size : base-s.frame<s.length)) return 0;
+        Word source=f[3]+4, a=f[5]+8, b=f[31]+8, tmp=f[12];
+        auto writable=[&](Word addr) {
+            return !(decoded[addr>>17] & (1u<<((addr>>12)&31)));
+        };
+        auto row=[&](Word addr) {
+            return addr>=s.frame && addr-s.frame<=s.length-8*n &&
+                   writable(addr) && writable(addr+8*n-1);
+        };
+        // Each range spans at most two guest pages. No output may
+        // change any later source, the other row, or decoded code.
+        if ((source&3) || ((a|b|tmp)&7) || !row(a) || !row(b) ||
+            (a>b?a-b:b-a)<8*n || tmp<base || tmp-base<4096 ||
+            tmp-base>size-8 || !writable(tmp) || source<base ||
+            source-base<4096 || source-base>size-4*n ||
+            (source>=tmp ? source-tmp<8 : tmp-source<4*n)) return 0;
+        if (page.failed || (!page.code && !compile())) return 0;
+        s.addr[0]=a; s.addr[1]=tmp; s.addr[2]=b;
+        s.result=s.previous;
+        using Kernel = Word(*)(Word*,const uint8_t*,uint8_t*,uint8_t*,uint8_t*,
+                               const Word*,uint64_t*,Word);
+        Word done=reinterpret_cast<Kernel>(page.code)(f,ram+(source-base),
+            shadow?shadow->top:s.display+(a-s.frame),
+            shadow?shadow->bottom:s.display+(b-s.frame),
+            shadow?shadow->tmp:ram+(tmp-base),pending,&s.result,n);
+        f[3]+=4*done; f[5]+=8*done; f[31]+=8*done;
+        s.ctr-=done;
+        return done;
+    }
+    static bool matches(const uint8_t *ram,Word base,const PPixel::State &s,
+                        const Scratch &shadow,unsigned done) {
+        return !memcmp(shadow.top,s.display+(s.addr[0]-s.frame),8*done) &&
+               !memcmp(shadow.bottom,s.display+(s.addr[2]-s.frame),8*done) &&
+               !memcmp(shadow.tmp,ram+(s.addr[1]-base),8);
     }
 };
 

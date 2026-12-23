@@ -1,6 +1,7 @@
 # BookMac ARM64 review · 15 December 2026
 
-See the [19 December presentation tests](#basilisk-ii-presentation)
+See the [22 December SheepShaver fix](#sheepshaver-presentation-and-row-batching),
+the [19 December presentation tests](#basilisk-ii-presentation)
 and the [earlier normal-frequency trials](#normal-frequency-tests)
 for follow-up results on the experimental branch.
 
@@ -1224,3 +1225,99 @@ the opposite direction. Treat this as a correctness and overhead check.
 The final isolated and combined Duke verifier runs compared 11,265,680
 68K and 17,976,562 PPC iterations with their interpreters. No block
 or leaf mismatches were reported. No production change is recommended.
+
+## SheepShaver presentation and row batching
+
+22 December 2026, BookMac, experimental `arm64-jit` branch. The
+selective JIT now recovers an unused presentation opportunity on a
+completed packed copy. Both CPU batching experiments remain opt-in.
+See [test settings](BOOKMAC.md#sheepshaver-presentation-and-optional-row-batching).
+
+### Why Duke 3D lost visible updates
+
+In a separate 16-second trace of Demo 1, the packed loop reached the
+end of 1,625 screen sweeps. The sampled content changed 1,190 times.
+Of 961 video interrupt scans, 137 sampled the same content as the
+previous scan. In 129 of those intervals the guest had made exactly
+one copy that still matched the previous scan. The guest was rendering
+quickly, but a fixed scan could miss the next changed image.
+
+Commit `0508ad33` lets an otherwise unused scan check once more after
+the final stores of a recognized full-screen copy. SDL still checks for
+damage. The fix adds no guest interrupt and uses no game addresses.
+
+### Gameplay on BookMac
+
+Used disposable System 7.5.5 copies, read-only games, AC power, normal
+600–2400 MHz ondemand policy, 10% volume and cooldowns. The display was
+on, with the same brightness and synchronized 8-bit scan in every arm.
+No VNC client was connected. The final SheepShaver series used the same
+binary for all eight runs, in table order and then reverse order, with
+15 seconds of moving Duke 3D Demo 1 gameplay per run.
+
+For each window count changes at SDL texture upload in seven strips and
+take the median count. Divide total counts by total seconds or total
+joules, using Battery Monitor's mean output watts times each duration.
+The last column averages gaps longer than 30 ms between changes per
+strip per window. These metrics describe presented content. They cannot
+measure game engine FPS or physical panel refresh.
+
+| SheepShaver | Updates/s | W | Updates/J | Gaps over 30 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter | 49.17 | 9.869 | 4.98 | 117.6 |
+| Selective JIT, recovery disabled | 47.90 | 9.992 | 4.79 | 142.7 |
+| Selective JIT, recovery enabled | 55.26 | 9.983 | 5.54 | 43.6 |
+| Recovery plus native batches of 16 | 53.30 | 9.550 | 5.58 | 55.0 |
+
+Recovery improved updates/s by 15.4% and updates/J by 15.5% over the
+same JIT with recovery disabled. Long gaps fell by 69.4%. Both recovery
+runs (54.96 and 55.56 updates/s) exceeded both controls (50.50 and
+45.30). Power was effectively unchanged. Native batching gave fewer
+updates/s than recovery alone. Short runs cannot establish a sustained
+thermal or power advantage.
+
+In two 16-second windows per setting on Basilisk II, indexed batching
+gave 48.34 versus 48.28 updates/s, 9.63 versus 9.99 W and 5.02 versus
+4.83 updates/J. Treat the change in presentation rate as negligible.
+In 18-second Doom II attract-mode checks, SheepShaver reached 31.37
+and Basilisk II 31.98 updates/s. Neither new batch path ran in Doom II,
+so these are compatibility checks only.
+
+No current thermal or voltage warnings, audio underruns or translation
+errors appeared in the final eight SheepShaver runs. Earlier exploratory
+runs reached the soft thermal limit. The separate Duke verifier checked
+13,721,635 packed iterations at an eight-iteration limit, 13,646,777
+at sixteen and 4,264,200 additional indexed DBRA iterations, with zero
+block or leaf errors. The eight-iteration verifier saw a soft limit.
+
+### Fixed rendering work
+
+Run on Linux ARM64 from the repository root with assertions enabled.
+Each pair covers two 640-pixel rows. Keep the display in standby for
+every run when comparing power. Cool down between runs.
+
+```sh
+g++ -std=c++11 -O2 -I BasiliskII/src/include \
+  BasiliskII/tests/bookmac/row_throughput.cpp -o /tmp/rows
+for batch in 1 8 16 16 8 1; do /tmp/rows packed "$batch" 32000000; done
+for batch in 1 8 8 1; do /tmp/rows indexed "$batch" 12000000; done
+```
+
+The harness checks the warm-up against the single-iteration result,
+then prints the checksum, thread CPU ns per pair and monotonic start
+and end times. Integrate nearest timestamped whole-device power samples
+over each interval. All packed checksums matched `34fcaf21` and all
+indexed checksums matched `9393b811`. No run flagged limiting.
+
+| Kernel | Batch | CPU ns/pair | W | Pairs/J |
+| --- | ---: | ---: | ---: | ---: |
+| PPC packed | 1 | 1178.14 | 4.912 | 172683 |
+| PPC packed | 8 | 280.63 | 4.848 | 734368 |
+| PPC packed | 16 | 196.05 | 5.135 | 992777 |
+| 68K indexed | 1 | 1309.18 | 4.690 | 162715 |
+| 68K indexed | 8 | 1171.45 | 4.736 | 180165 |
+
+The isolated PPC loop processed about six times as many row pairs per
+CPU second and the 68K loop improved by 11.8%. The harness excludes
+guest dispatch, other guest work and SDL. The gameplay measurements
+above are the relevant comparison when choosing runtime defaults.

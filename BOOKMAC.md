@@ -498,3 +498,42 @@ state and checks the staged outputs, modified registers and branch exit.
 Track pixel_candidates, pixel_loops and block_errors. more_loops counts
 masked columns on Basilisk II and packed row iterations on SheepShaver.
 Unmatched code and failed guards fall back to existing paths.
+
+### SheepShaver presentation and optional row batching
+
+On the experimental branch, use the following settings for the selective
+JIT comparison. Restart the emulator after changing any option.
+
+```sh
+export MACEMU_ARM64_LEAF=pixels MACEMU_MULTI_BLOCK=1
+export MACEMU_PIXEL_LOOPS=all MACEMU_INDEXED_SPANS=1 MACEMU_VBL_SCAN=1
+unset MACEMU_PACK_PRESENT MACEMU_PACK_NATIVE MACEMU_PACK_BATCH MACEMU_SPAN_BATCH
+```
+
+SheepShaver can now present a completed packed copy when a video
+interrupt found no changes. The next matching seven-instruction tail must
+finish the outer loop and write the last eight bytes of both final rows.
+With no pending interrupt, the renderer thread checks for damage once
+more. This opportunity expires on use, at the next VBL or at display
+teardown. Guest interrupt timing stays the same. The feature requires
+the selective pixel JIT, all pixel loops and an eligible synchronized
+8-bit display. Set `MACEMU_PACK_PRESENT=0` to reproduce the old behavior.
+Unset it or use `1` for recovery. Compare `packed_attempts` with
+`packed_presents` to distinguish checks from actual uploads.
+
+Two more experiments default to off. Enable them individually.
+
+* SheepShaver's `MACEMU_PACK_NATIVE=1` translates up to eight packed
+  iterations in one ARM64 loop. Add `MACEMU_PACK_BATCH=16` for sixteen.
+  It validates the source, scratch space and both destination spans
+  before entering, excludes decoded code from writes and checks for
+  pending interrupts on each iteration. Check the `packed_native` delta.
+* Basilisk II's `MACEMU_SPAN_BATCH=1` reuses an indexed-row opcode match
+  for up to eight DBRA iterations. Each pass rechecks memory and excludes
+  writes to the matched instructions. Branch exit, tracing, special flags
+  or the tick budget end the batch. Check `span_repeats` for extra passes.
+
+Verify each path with `MACEMU_ARM64_LEAF=verify` and inspect both error
+counters before measuring in pixels mode. See the
+[BookMac results](ARM64-RESULTS.md#sheepshaver-presentation-and-row-batching)
+for game comparisons and the standalone fixed-work command.

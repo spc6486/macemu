@@ -65,7 +65,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
-unsigned long span_loops, more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long packed_native, span_loops, more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops;
@@ -954,7 +954,51 @@ void powerpc_cpu::execute(uint32 entry)
 						}();
 						const unsigned limit=kind==a64leaf::PPixel::Pack ? pack_limit : 8;
 						unsigned laps=0;
-						while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
+						if (kind==a64leaf::PPixel::Pack && state.display) {
+							static const bool native=[] {
+								const char *s=getenv("MACEMU_PACK_NATIVE");
+								return s && !strcmp(s,"1");
+							}();
+							if (native) {
+								static thread_local a64leaf::PPackedBatch pack;
+								a64leaf::PPackedBatch::Scratch check;
+								laps=pack.run(file,RAMBaseHost,RAMBase,RAMSize,decoded_pages,
+									state,spcflags().pending_address(),limit,verify?&check:nullptr);
+								if (laps) {
+									prefix=bi->size;
+									uint32 out=pc()+(state.ctr?0:4*prefix);
+									if (verify) {
+										for (unsigned n=0;n<laps;n++)
+											for (unsigned i=0;i<prefix;i++)
+												bi->di[i].execute(this,bi->di[i].opcode);
+										if (pc()!=out || ctr()!=state.ctr || cr().get()!=state.cr ||
+											uint32(xer().get_ca())!=state.carry ||
+											memcmp(file,regs().gpr,sizeof shadow) ||
+											memcmp(&state.result,regs().fpr,8) ||
+											!pack.matches(RAMBaseHost,RAMBase,state,check,laps)) {
+											++block_errors;
+											mode=a64leaf::Off;
+										}
+									} else {
+										memcpy(regs().fpr,&state.result,8);
+										ctr()=state.ctr;
+										pc()=out;
+									}
+									packed_native+=laps;
+									more_loops+=laps;
+									pixel_loops+=laps;
+									pixel_candidates+=laps-1;
+									render_ops+=prefix*laps;
+									block_ops+=prefix*laps;
+									conditional_ops+=laps;
+									chained_ops+=prefix*(laps-1);
+#ifdef MACEMU_COUNT_GUEST
+									guest_executed+=prefix*(laps-1);
+#endif
+								}
+							}
+						}
+						if (!laps) while (kernels[kind].run(kind,file,RAMBaseHost,RAMBase,RAMSize,
 								decoded_pages,state,xer().get_so()!=0)) {
 							prefix=bi->size;
 							bool again=advance?file[0]!=0:state.ctr!=0;

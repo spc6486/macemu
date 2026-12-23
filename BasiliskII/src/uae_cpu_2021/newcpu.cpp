@@ -58,7 +58,7 @@ static void profile_guest(unsigned key, unsigned family)
 #endif
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
-unsigned long span_loops, more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long span_repeats, span_loops, more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1667,7 +1667,12 @@ void m68k_do_execute (void)
 				if (v.y && v.bytes_per_row<=0xffffffffu/v.y) length=v.y*v.bytes_per_row;
 			}
 			a64leaf::MSpan::Result r;
-			if (kernel.run(file,RAMBaseHost,RAMBaseMac,RAMSize,pc,frame,length,r)) {
+			static const unsigned limit=[] {
+				const char *s=getenv("MACEMU_SPAN_BATCH");
+				return s && !strcmp(s,"1") ? 8u : 1u;
+			}();
+			unsigned laps=0;
+			while (kernel.run(file,RAMBaseHost,RAMBaseMac,RAMSize,pc,frame,length,r,laps!=0)) {
 				uint32 out=pc+(uint16_t(file[1])==0xffff?52:0);
 				if (verify) {
 					for (unsigned i=0;i<17;i++) {
@@ -1688,12 +1693,17 @@ void m68k_do_execute (void)
 				}
 				++span_loops; ++pixel_loops;
 				block_ops+=17;
-				emulated_ticks+=16;
+				span_repeats+=laps!=0;
+				emulated_ticks+=17-(laps==0);
 #ifdef MACEMU_COUNT_GUEST
-				guest_executed+=16;
+				guest_executed+=17-(laps==0);
 #endif
-				goto block_done;
+				// Complete each row before checking for trace, interrupt or
+				// tick delivery. A rejected later row resumes at this DBRA target.
+				if (++laps==limit || out!=pc || regs.spcflags || regs.t0 || regs.t1 ||
+					emulated_ticks>=65512 || spans==a64leaf::Off) break;
 			}
+			if (laps) goto block_done;
 		}
 	}
 	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31 || cft_map(opcode)==0x2a02) &&

@@ -349,6 +349,59 @@ int main() {
             assert(pack.result==doubled && !pack.ctr);
             assert(v[1]==0 && v[9]==0 && v[12]==16128);
         }
+        PPackedBatch batch;
+        // Independent scalar reference, including the delayed first
+        // payload, raw final FPR, full dirty ranges and both canaries.
+        for (unsigned i=0;i<4096;i++) {
+            uint8_t ram[8192]={}, video[8192], expected[8192];
+            memset(video,0x7b,sizeof video); memcpy(expected,video,sizeof video);
+            Word v[32]={}, ref[32]={}, pending=0, decoded=0;
+            v[3]=4092; v[5]=16384+4080; v[31]=16384+4600; v[12]=6000;
+            memcpy(ref,v,sizeof v);
+            PPixel::State state{};
+            state.frame=16384; state.display=video; state.length=sizeof video;
+            state.previous=(uint64_t(rand())<<32)|rand();
+            state.ctr=2+rand()%31;
+            unsigned limit=i%2?16:8, n=state.ctr<limit?state.ctr:limit;
+            Word count=state.ctr;
+            uint64_t data=state.previous;
+            for (unsigned j=0;j<n;j++) {
+                uint64_t be=__builtin_bswap64(data);
+                memcpy(expected+4088+j*8,&be,8); memcpy(expected+4608+j*8,&be,8);
+                data=0; ref[10]=0;
+                for (unsigned k=0;k<4;k++) {
+                    uint8_t c=ram[4096+j*4+k]=rand();
+                    ref[10]=(ref[10]<<8)|c;
+                    data=(data<<16)|Word(c)*257u;
+                }
+                ref[0]=data>>32; ref[11]=Word(data);
+            }
+            ref[3]+=4*n; ref[5]+=8*n; ref[31]+=8*n;
+            PPackedBatch::Scratch check;
+            auto run=[&](bool verify) {
+                return batch.run(v,ram,0,sizeof ram,&decoded,state,&pending,limit,verify?&check:nullptr);
+            };
+            pending=1; assert(!run(false)); pending=0;
+            decoded=1u<<5; assert(!run(false)); decoded=0;
+            v[12]=4096; assert(!run(false)); v[12]=6000;
+            v[31]=v[5]+8; assert(!run(false)); v[31]=16384+4600;
+            v[3]=8184; assert(!run(false)); v[3]=4092;
+            state.length=4608+8*n-1; assert(!run(false)); state.length=sizeof video;
+            assert(state.ctr==count && !v[10] && video[4088]==0x7b && !ram[6000]);
+            bool shadow=i&2;
+            assert(run(shadow)==n && !memcmp(v,ref,sizeof v));
+            assert(state.ctr==count-n && state.result==data);
+            uint64_t be=__builtin_bswap64(data);
+            if (shadow) {
+                assert(video[4088]==0x7b && !ram[6000]);
+                memcpy(video,expected,sizeof video); memcpy(ram+6000,&be,8);
+                assert(batch.matches(ram,0,state,check,n));
+                check.bottom[8*n-1]^=1;
+                assert(!batch.matches(ram,0,state,check,n));
+            } else {
+                assert(!memcmp(video,expected,sizeof video) && !memcmp(ram+6000,&be,8));
+            }
+        }
         PPixel eight;
         for (unsigned n=0;n<10000;n++) {
             Word v[32]={}, expected[8];
