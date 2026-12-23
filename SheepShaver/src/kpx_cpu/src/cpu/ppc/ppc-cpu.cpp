@@ -38,6 +38,7 @@ static bool retry_via_enabled()
 #include "arm64_leaf.h"
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
+#include "packed_display.h"
 // Conservative page set. Never clear a bit while a decoded block can exist.
 static thread_local uint32 decoded_pages[32768];
 #endif
@@ -1397,6 +1398,11 @@ void powerpc_cpu::execute(uint32 entry)
 					} while (--n > 0);
 				}
 
+#if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
+				if (bi->size==7 && bi->di[0].opcode==0xdc050008 && !gpr(7) &&
+					spcflags().empty() && !is_logging())
+					a64leaf::packed_display().finish(bi->di,bi->size,regs().gpr);
+#endif
 #ifdef MACEMU_FIXED_WORK
 				if (bench.store && (ctr()!=bench.warm+bench.rounds-bench.completed ||
                     vm_read_memory_4(RAMBase+8192)!=regs().gpr[6])) _Exit(6);

@@ -72,6 +72,9 @@
 #ifndef USE_CPU_EMUL_SERVICES
 #include "arm64_leaf.h"
 #endif
+#if defined(SHEEPSHAVER) && defined(MACEMU_ARM64_LEAF)
+#include "packed_display.h"
+#endif
 #include "vm_alloc.h"
 #include "cdrom.h"
 
@@ -199,7 +202,7 @@ static void (*video_refresh)(void);
 
 // Prototypes
 static int redraw_func(void *arg);
-static int present_sdl_video(const VIDEO_MODE *scan_mode = NULL);
+static int present_sdl_video(const VIDEO_MODE *scan_mode = NULL, bool *uploaded = NULL);
 static int SDLCALL on_sdl_event_generated(void *userdata, SDL_Event * event);
 static bool is_fullscreen(SDL_Window *);
 
@@ -915,8 +918,9 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
     return guest_surface;
 }
 
-static int present_sdl_video(const VIDEO_MODE *scan_mode)
+static int present_sdl_video(const VIDEO_MODE *scan_mode, bool *uploaded)
 {
+	if (uploaded) *uploaded = false;
 	if (scan_mode)
 		update_display_static_bbox(*scan_mode, guest_surface);
 	// Expose and palette changes can queue damage on the event thread.
@@ -998,6 +1002,7 @@ static int present_sdl_video(const VIDEO_MODE *scan_mode)
 	
     // Update the display
 	SDL_RenderPresent(sdl_renderer);
+	if (uploaded) *uploaded = true;
     
     // Indicate success to the caller!
     return 0;
@@ -1195,6 +1200,9 @@ void driver_base::adapt_to_video_mode() {
 
 driver_base::~driver_base()
 {
+#if defined(SHEEPSHAVER) && defined(MACEMU_ARM64_LEAF)
+	a64leaf::packed_display().cancel();
+#endif
 	ungrab_mouse();
 	restore_mouse_accel();
 
@@ -1809,6 +1817,20 @@ static bool is_fullscreen(SDL_Window * window)
 }
 
 #ifdef SHEEPSHAVER
+#ifdef MACEMU_ARM64_LEAF
+unsigned long packed_attempts, packed_presents;
+static void present_completed_blit()
+{
+	if (!drv || !drv->scan_at_vbl || emul_suspended || toggle_fullscreen ||
+		emerg_quit || SDL_ThreadID() != sdl_renderer_thread_id ||
+		!can_scan_at_vbl(drv->mode, guest_surface)) return;
+	++packed_attempts;
+	bool uploaded;
+	present_sdl_video(&drv->mode, &uploaded);
+	packed_presents += uploaded;
+}
+#endif
+
 void VideoVBL(void)
 {
 	// Emergency quit requested? Then quit
@@ -1818,7 +1840,24 @@ void VideoVBL(void)
 	if (toggle_fullscreen)
 		do_toggle_fullscreen();
 	
+#ifdef MACEMU_ARM64_LEAF
+	// Expire the previous opportunity before running guest callbacks.
+	auto &slot = a64leaf::packed_display();
+	slot.cancel();
+	bool uploaded;
+	int result = present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL, &uploaded);
+	static const bool recover = [] {
+		const char *option = getenv("MACEMU_PACK_PRESENT");
+		return (!option || !strcmp(option,"1")) && a64leaf::multi_enabled() &&
+			a64leaf::pixels_only() && a64leaf::pixel_mode() == a64leaf::PixelMode::All;
+	}();
+	if (recover && !result && !uploaded && drv && drv->scan_at_vbl) {
+		const auto &mode = drv->mode;
+		slot.arm(screen_base, mode.viXsize, mode.viYsize, mode.viRowBytes, present_completed_blit);
+	}
+#else
 	present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL);
+#endif
 
 	// Temporarily give up frame buffer lock (this is the point where
 	// we are suspended when the user presses Ctrl-Tab)

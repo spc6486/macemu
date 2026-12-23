@@ -11,6 +11,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/framebuffer.cpp" -o "$tmp/framebuffer"
 "$tmp/framebuffer"
+"${CXX:-g++}" -std=c++11 -O2 "$here/packed_display.cpp" -o "$tmp/packed-display"
+"$tmp/packed-display"
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/tick_wait.cpp" -o "$tmp/tick-wait"
 "$tmp/tick-wait"
 if [[ $(uname -m) == aarch64 ]]; then
