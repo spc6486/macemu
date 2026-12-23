@@ -1572,6 +1572,10 @@ void m68k_do_execute (void)
     // cache. Avoid classifying every interpreted opcode in that mode.
     static thread_local auto mode = a64leaf::mode();
     const bool general_blocks = mode != a64leaf::Off && mode != a64leaf::Transfers;
+    // Map the filter once to GET_OPCODE's byte order. A zero mask
+    // leaves the general, adaptive and verification paths unchanged.
+    using Pixel = a64leaf::MPixelEntry;
+    const unsigned reject_mask = a64leaf::pixels_only() ? cft_map(Pixel::Reject) : 0;
 #endif
 #ifdef MACEMU_FIXED_WORK
     FixedWork bench(RAMBaseHost,RAMBaseMac,RAMSize);
@@ -1649,7 +1653,9 @@ void m68k_do_execute (void)
 #endif
 #if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
 #if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	if (cft_map(opcode)==0x3018 && a64leaf::indexed_spans()!=a64leaf::SpanMode::Off &&
+	if (__builtin_expect((opcode & reject_mask) != 0, 1))
+		goto interpret_one;
+	if (cft_map(opcode)==Pixel::Span && a64leaf::indexed_spans()!=a64leaf::SpanMode::Off &&
 		a64leaf::multi_enabled() &&
 		a64leaf::pixel_mode()==a64leaf::PixelMode::All &&
 		CPUType>=2 && !regs.spcflags && !regs.t0 && !regs.t1 && emulated_ticks<65512) {
@@ -1706,15 +1712,15 @@ void m68k_do_execute (void)
 			if (laps) goto block_done;
 		}
 	}
-	if ((cft_map(opcode)==0x2818 || cft_map(opcode)==0x1c31 || cft_map(opcode)==0x2a02) &&
+	if ((cft_map(opcode)==Pixel::Rows || cft_map(opcode)==Pixel::Column || cft_map(opcode)==Pixel::Masked) &&
 		a64leaf::multi_enabled() && a64leaf::indexed_spans()!=a64leaf::SpanMode::Only &&
 		!regs.spcflags && !regs.t0 && !regs.t1 &&
 		emulated_ticks<65512 && CPUType>=2 && a64leaf::pixel_mode()!=a64leaf::PixelMode::Off &&
-		(cft_map(opcode)!=0x2a02 || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)) {
+		(cft_map(opcode)!=Pixel::Masked || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)) {
 		static thread_local auto pixels=a64leaf::pixels_only()?a64leaf::Native:a64leaf::mode();
 		static thread_local a64leaf::MPixel kernels[3];
-		bool masked=cft_map(opcode)==0x2a02;
-		bool texture=masked || cft_map(opcode)==0x1c31;
+		bool masked=cft_map(opcode)==Pixel::Masked;
+		bool texture=masked || cft_map(opcode)==Pixel::Column;
 		if (pixels==a64leaf::Native || pixels==a64leaf::Verify) {
 			bool verify=pixels==a64leaf::Verify;
 			uint32 shadow[16], *file=regs.regs;

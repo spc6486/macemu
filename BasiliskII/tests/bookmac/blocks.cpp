@@ -9,6 +9,17 @@
 using namespace a64leaf;
 int main() {
     setenv("MACEMU_MULTI_BLOCK","1",1);
+    {
+        unsigned rejected=0;
+        for (Word op=0;op<65536;op++) {
+            bool skip=(op&MPixelEntry::Reject)!=0;
+            bool swapped=(__builtin_bswap16(op)&__builtin_bswap16(MPixelEntry::Reject))!=0;
+            assert(skip==swapped);
+            if (op==0x3018 || op==0x2818 || op==0x1c31 || op==0x2a02) assert(!skip);
+            rejected+=skip;
+        }
+        assert(rejected==64512);
+    }
     std::mt19937 span_random(755);
     {
         uint8_t ram[16384]={}, *code=ram+sizeof ram-52;

@@ -135,6 +135,16 @@ inline PixelMode pixel_mode() {
 }
 
 enum class SpanMode { Off, Combined, Only };
+
+// The selective 68K translator only enters on these four words. Any
+// bit absent from their union rules out every kernel. A possible hit
+// still needs the exact opcode, sequence and operand checks below.
+struct MPixelEntry {
+    enum : Word {
+        Span=0x3018, Rows=0x2818, Column=0x1c31, Masked=0x2a02,
+        Reject=0xffffu & ~(Span | Rows | Column | Masked)
+    };
+};
 inline SpanMode indexed_spans() {
     static const SpanMode mode=[] {
         const char *s=getenv("MACEMU_INDEXED_SPANS");
