@@ -537,3 +537,45 @@ Verify each path with `MACEMU_ARM64_LEAF=verify` and inspect both error
 counters before measuring in pixels mode. See the
 [BookMac results](ARM64-RESULTS.md#sheepshaver-presentation-and-row-batching)
 for game comparisons and the standalone fixed-work command.
+
+### Dispatch testing and a consolidated BookMac build
+
+These changes remain local to the experimental ARM64 branch. Rebuild
+SheepShaver from a clean tree after changing the CPU header. The CPU
+object now contains a per-instance bound on the decoded block length.
+Compare the following revisions with identical settings and fresh
+processes. Use the same ROMs and disposable guest disks.
+
+| Revision | What to measure |
+| --- | --- |
+| `8c944eb7` | Starting selective JIT with packed presentation recovery |
+| `5b3fe5e0` | Basilisk II opcode filter in pixels mode |
+| `aa083031` | SheepShaver inline lookup of a cached block |
+| `ac38c058` | SheepShaver bounded invalidation in addition to inline lookup |
+
+In SheepShaver, compare deltas of `range_indexed` and `range_requests`
+to check coverage. The PPC lookup and invalidation changes apply in
+experimental ARM64 builds even with translation switched off at runtime.
+For a true control use the earlier executable. Run the cache comparison
+and both emulator suites before recording game results. See
+[CPU execution and dispatch](ARM64-RESULTS.md#cpu-execution-and-dispatch).
+
+The local `bookmac-efficiency` tip `6d2f698e` carries the standalone
+display and timing options on top of the `bookmac` stability changes.
+For a future consolidated fork, preserve its interpreter build as a
+reference. Reconcile the following differences before enabling the JIT.
+
+* Keep the release defaults for synchronized 8-bit scans, the SheepShaver
+  VIA retry and tick handling. The experimental runs explicitly selected
+  synchronized scans and VIA retry. Check the release guards in
+  `tick_wait.h` when combining the builds.
+* Retain optional idle pacing and the guest idle hint. Test clean scans,
+  palette updates, wake, input and depth changes with both CPU paths.
+* Keep a selectable interpreter fallback. Rebuild monitoring profiles
+  from the final binaries and verify audio, serial traffic, restarts and
+  shutdown under load before deployment.
+* Evaluate pacing separately from translation. For an efficiency setting,
+  measure joules for fixed guest work or sustained target-rate playback.
+  For a speed setting, compare completed work per second. Check input
+  latency and audio in both cases, including on a thermally constrained
+  enclosure. The current trials do not establish two reliable presets.

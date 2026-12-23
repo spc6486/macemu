@@ -1,6 +1,7 @@
 # BookMac ARM64 review · 15 December 2026
 
-See the [22 December SheepShaver fix](#sheepshaver-presentation-and-row-batching),
+See the [23 December CPU and dispatch results](#cpu-execution-and-dispatch),
+the [22 December SheepShaver fix](#sheepshaver-presentation-and-row-batching),
 the [19 December presentation tests](#basilisk-ii-presentation)
 and the [earlier normal-frequency trials](#normal-frequency-tests)
 for follow-up results on the experimental branch.
@@ -1321,3 +1322,109 @@ The isolated PPC loop processed about six times as many row pairs per
 CPU second and the 68K loop improved by 11.8%. The harness excludes
 guest dispatch, other guest work and SDL. The gameplay measurements
 above are the relevant comparison when choosing runtime defaults.
+
+## CPU execution and dispatch
+
+23 December 2026 on BookMac. Baseline `8c944eb7` already included
+selective translation, synchronized scanning, indexed spans and the
+SheepShaver packed presentation fix. Each comparison used experimental
+Linux AArch64 builds. Production remained on the interpreter.
+
+### Direct comparisons with the starting build
+
+| Emulator and demo | Updates/s before → after | Device W before → after | Updates/J before → after | Process CPU % before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Basilisk II, Duke 3D | 47.80 → 52.93 | 9.70 → 9.88 | 4.93 → 5.36 | 100.3 → 100.4 |
+| Basilisk II, Doom II | 31.54 → 31.75 | 9.39 → 9.60 | 3.36 → 3.31 | 88.3 → 88.0 |
+| SheepShaver, Duke 3D | 51.20 → 52.36 | 9.77 → 9.85 | 5.24 → 5.31 | 100.6 → 101.3 |
+| SheepShaver, Doom II | 31.51 → 31.34 | 9.47 → 9.53 | 3.33 → 3.29 | 88.4 → 88.9 |
+
+In Duke, Basilisk II gained 10.7% in visible updates and 8.7% in
+updates/J. Its gaps over 30 ms fell from 10.37 to 5.19 per strip per
+second. SheepShaver gained 2.3% and 1.5%, respectively. Its long gaps
+rose slightly from 4.40 to 4.58 per strip per second in the direct
+comparison. Both final builds drew slightly more power in Duke.
+In Doom the rates changed by less than 1% and updates/J decreased
+1.6% on Basilisk II and 1.1% on SheepShaver. The extra cooler Doom
+pair for Basilisk II changed direction with run order. These differences
+are small compared with run-to-run variation.
+
+One fully occupied CPU core corresponds to 100% process CPU. The final
+Duke builds used about one core each, with whole-system utilization of
+28.8% for Basilisk II and 30.7% for SheepShaver during their separate
+windows. Accelerating dispatch lets a busy guest run more code until it
+waits. It does not schedule a wait. Host cycles per changed update in
+Duke fell 9.7% and 1.2%, respectively. These numbers give no evidence
+that either change substantially reduces CPU utilization under load.
+
+### Isolating the changes
+
+* `5b3fe5e0` maps the 68K rendering entry mask into fetch byte order
+  once per execution loop. It can reject 64,512 of 65,536 possible
+  opcode words before matching. This is a count of possible words,
+  independent of their frequency. Full guards still run on possible
+  matches. Main-thread cycle samples attributed to `m68k_do_execute`
+  fell from 58.2% to 52.6% in Duke and 63.4% to 57.9% in Doom.
+* `aa083031` checks the head of the PPC block cache directly and uses
+  the existing full lookup on a miss. It never retains a successor
+  across guest execution. In isolation this had little effect on Duke.
+* `ac38c058` bounds the PPC invalidation search by the longest decoded
+  block observed since the last full reset. It covers preceding starts
+  and hash collisions, checks exact byte overlap, and falls back to
+  the active list for unknown geometry, dormant blocks or more than
+  256 buckets. The interrupt and cache-exit signal stays in place.
+
+| SheepShaver incremental comparison | Updates/s | Device W | Updates/J |
+| --- | ---: | ---: | ---: |
+| Duke, starting build → inline lookup | 52.33 → 52.27 | 9.83 → 9.78 | 5.32 → 5.34 |
+| Doom, starting build → inline lookup | 31.68 → 31.40 | 9.57 → 9.68 | 3.31 → 3.25 |
+| Duke, inline lookup → bounded invalidation | 50.47 → 53.36 | 9.88 → 9.74 | 5.11 → 5.48 |
+| Doom, inline lookup → bounded invalidation | 31.12 → 31.18 | 9.43 → 9.43 | 3.30 → 3.31 |
+
+These are independent comparisons with different control windows. Use
+the direct table for the combined effect. The two Duke windows testing
+invalidation in isolation took the bounded path on all 38,397 requests.
+The two final Duke windows took it on all 33,692 requests. Doom issued
+zero requests during these windows. The 42% reduction in long gaps in
+the isolated invalidation trial did not carry over to the net comparison.
+
+### Fixed work and checks
+
+Median thread CPU milliseconds over six alternating trials per build
+and case. Each ran two million guest loops in a diskless fixed-work
+binary. All 72 checksums matched. Selective rendering matched no native
+loops, which isolates the CPU dispatch outside those loops.
+
+| Case | Basilisk II before → after | SheepShaver before → after |
+| --- | ---: | ---: |
+| Word | 96.61 → 90.12 | 50.91 → 50.05 |
+| Loop | 145.68 → 130.26 | 50.87 → 48.18 |
+| Three-block trace | 282.44 → 247.81 | 127.98 → 125.33 |
+
+The PPC trace exercises the new lookup. The single-block PPC cases
+skip it and show the noise floor. No case here tests invalidation.
+Both emulator regression suites passed on BookMac. The final cache
+test also passed 232,944 checks under AddressSanitizer and UBSan on
+BookMac, including comparisons against a full scan.
+
+### Trial protocol
+
+Used the [selective settings](BOOKMAC.md#sheepshaver-presentation-and-optional-row-batching)
+with optional batching off and the SheepShaver VIA retry enabled.
+Normal 600–2400 MHz ondemand, AC with no charging, display on with
+fixed brightness, 10% volume, no connected VNC viewer, disposable
+7.5.5 disks and read-only games. Sampled whole-device output power
+once per second. Sampled cycles and hardware counters on the main
+emulator thread in user space. Each trial restarted the emulator.
+
+For each 15-second Duke Demo 1 or 18-second Doom attract-mode window,
+take the median change count across seven texture strips at presentation.
+Pool changes over total time and over total estimated joules. This
+measures visible content changes. Engine FPS was unavailable. Inspected
+gameplay captures and checked HDMI signal, audio underruns, translator
+errors and exit status. All 41 sessions exited cleanly with active audio,
+zero underruns and zero reported translator errors. Five Duke sessions
+flagged soft thermal limiting. Excluded them and repeated after cooling.
+The 36 retained windows include two per build and comparison, four per
+build for Basilisk II Doom. The total test duration includes cooldowns
+and cannot establish sustained performance on a passively cooled unit.
