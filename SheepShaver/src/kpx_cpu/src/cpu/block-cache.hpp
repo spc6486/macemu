@@ -45,6 +45,18 @@ private:
 	entry *						active;
 	entry *						dormant;
 
+	void invalidate_matches(entry *p, uintptr start, uintptr end, bool bucket) {
+		while (p) {
+			entry *q = p;
+			p = bucket ? p->next_same_cl : p->next;
+			if (q->intersect(start, end)) {
+				q->invalidate();
+				remove_from_lists(q);
+				delete_blockinfo(q);
+			}
+		}
+	}
+
 	uint32 cacheline(uintptr addr) const {
 		return (addr >> 2) & HASH_MASK;
 	}
@@ -60,6 +72,22 @@ public:
 	void initialize();
 	void clear();
 	void clear_range(uintptr start, uintptr end);
+	// For a cache of contiguous, word-aligned PPC blocks, a store can
+	// overlap a block that starts up to max_words - 1 words earlier.
+	// Count *all* such buckets, including collisions and hash wraparound.
+	// Zero means the caller cannot bound the geometry.
+	bool clear_decoded_range(uintptr start, uintptr end, uintptr max_words) {
+		if (!active || start >= end) return false;
+		const uintptr first = start >> 2, last = (end - 1) >> 2;
+		if (!max_words || dormant || max_words > 256 || last - first > 256 - max_words) {
+			clear_range(start, end);
+			return false;
+		}
+		const uintptr lo = first < max_words ? 0 : first - (max_words - 1);
+		for (uintptr i = lo; i <= last; ++i)
+			invalidate_matches(cache_tags[i & HASH_MASK], start, end, true);
+		return true;
+	}
 	block_info *fast_find(uintptr pc);
 	block_info *find(uintptr pc);
 	// Keep the bucket-head hit in the dispatch loop. The full search
@@ -127,25 +155,7 @@ void block_cache< block_info, block_allocator >::clear()
 template< class block_info, template<class T> class block_allocator >
 void block_cache< block_info, block_allocator >::clear_range(uintptr start, uintptr end)
 {
-	if (!active)
-		return;
-
-	entry *p, *q;
-	// A modified byte may belong to a block whose start hashes to a
-	// different bucket. Use the full list until a reverse index exists.
-	{
-		p = active;
-		while (p) {
-			q = p;
-			p = p->next;
-			if (q->intersect(start, end)) {
-				q->invalidate();
-				remove_from_cl_list(q);
-				remove_from_list(q);
-				delete_blockinfo(q);
-			}
-		}
-	}
+	invalidate_matches(active, start, end, false);
 }
 
 template< class block_info, template<class T> class block_allocator >

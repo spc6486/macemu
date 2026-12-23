@@ -362,6 +362,10 @@ private:
 	block_info::decode_info * decode_cache;
 	block_info::decode_info * decode_cache_p;
 	block_info::decode_info * decode_cache_end_p;
+#if defined(__linux__) && defined(__aarch64__) && !defined(BOOKMAC_TIMING_RELEASE) && !PPC_ENABLE_JIT
+	// Upper bound per CPU, valid for the lifetime of this decode cache.
+	uintptr max_decoded_words;
+#endif
 #endif
 
 #if PPC_ENABLE_JIT

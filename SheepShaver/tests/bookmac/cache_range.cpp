@@ -2,6 +2,7 @@
 #include <initializer_list>
 #include <cstdint>
 #include <cstdio>
+#include <random>
 using int32 = int32_t;
 using uint32 = uint32_t;
 using uintptr = uintptr_t;
@@ -50,6 +51,44 @@ int main()
 				cache.initialize();
 				if (cache.find_for_dispatch(pc) || cache.find_for_dispatch(pc+131072)) ++failed;
 				++total;
+			}
+		}
+	}
+	// Differential tests against the full list. Include a byte at the
+	// end of a long block, hash collisions, guest address boundaries,
+	// disabled indexing and ranges large enough to force fallback.
+	std::mt19937 random(755);
+	for (uintptr bound : {0, 1, 5, 80, 256, 257}) {
+		for (unsigned trial=0;trial<100;trial++) {
+			block_cache<powerpc_block_info, lazy_allocator> full, indexed;
+			uintptr words=bound ? bound : 13;
+			uintptr base=(trial%3==0 ? 0 : trial%3==1 ? 131064 : 0xfff00000);
+			uintptr starts[48];
+			for (unsigned i=0;i<48;i++) {
+				uintptr pc=starts[i]=base+(i/16)*131072+(i%16)*12;
+				uintptr len=i ? 1+random()%words : words;
+				for (auto *cache : {&full,&indexed}) {
+					auto b=cache->new_blockinfo();
+					b->init(pc);
+					b->min_pc=pc;
+					b->max_pc=b->end_pc=pc+4*(len-1);
+					cache->add_to_cl_list(b);
+					cache->add_to_active_list(b);
+				}
+			}
+			for (unsigned i=0;i<8;i++) {
+				uintptr lo=i ? base+(random()%3)*131072+random()%(192+words*4) : base+4*words-1;
+				uintptr hi=lo+(i==7 ? 131073 : i ? random()%80 : 1);
+				full.clear_range(lo,hi);
+				bool used=indexed.clear_decoded_range(lo,hi,bound);
+				if (!i) {
+					if (used!=(bound>0 && bound<=256)) ++failed;
+					++total;
+				}
+				for (auto pc : starts) {
+					if (!!full.find(pc)!=!!indexed.find_for_dispatch(pc)) ++failed;
+					++total;
+				}
 			}
 		}
 	}

@@ -65,6 +65,7 @@ static void profile_guest(unsigned key, unsigned family)
 extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
+unsigned long range_indexed, range_requests;
 unsigned long packed_native, span_loops, more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
@@ -794,6 +795,16 @@ void powerpc_cpu::execute(uint32 entry)
 			bi->min_pc = bi->pc;
 			bi->max_pc = dpc;
 			bi->size = di - bi->di;
+#if defined(MACEMU_ARM64_LEAF) && !PPC_ENABLE_JIT
+			// Count actual guest words, independent of tracing entries.
+			// Never shrink this bound until all descriptors are retired.
+			if ((bi->pc & 3) || dpc < bi->pc)
+				max_decoded_words = 0;
+			else if (max_decoded_words) {
+				uintptr words = (dpc - bi->pc) / 4 + 1;
+				if (words > max_decoded_words) max_decoded_words = words;
+			}
+#endif
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 			// A new lifetime even if both descriptor and instruction storage
 			// were reused. The native slots are local to this same thread.
@@ -1573,6 +1584,9 @@ void powerpc_cpu::init_decode_cache()
 	D(bug("powerpc_cpu: Allocated decode cache: %d KB at %p\n", DECODE_CACHE_SIZE / 1024, decode_cache));
 	decode_cache_p = decode_cache;
 	decode_cache_end_p = decode_cache + DECODE_CACHE_MAX_ENTRIES;
+#if defined(MACEMU_ARM64_LEAF) && !PPC_ENABLE_JIT
+	max_decoded_words = 1;
+#endif
 #if FLIGHT_RECORDER
 	// Leave enough room to last call to record_step()
 	decode_cache_end_p -= 2;
@@ -1604,6 +1618,9 @@ void powerpc_cpu::invalidate_cache()
 #endif
 #if PPC_DECODE_CACHE
 	decode_cache_p = decode_cache;
+#if defined(MACEMU_ARM64_LEAF) && !PPC_ENABLE_JIT
+	max_decoded_words = 1;
+#endif
 #endif
 }
 
@@ -1639,6 +1656,11 @@ void powerpc_cpu::invalidate_cache_range(uintptr start, uintptr end)
 	}
 #endif
 	spcflags().set(SPCFLAG_JIT_EXEC_RETURN);
+#if defined(MACEMU_ARM64_LEAF) && PPC_DECODE_CACHE && !PPC_ENABLE_JIT
+	++range_requests;
+	range_indexed += my_block_cache.clear_decoded_range(start, end, max_decoded_words);
+#else
 	my_block_cache.clear_range(start, end);
+#endif
 #endif
 }
