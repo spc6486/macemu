@@ -3,6 +3,43 @@
 #include <cstdio>
 int main()
 {
+	unsetenv("MACEMU_ADAPTIVE_PACING");
+	assert(!adaptive_pacing_enabled());
+	setenv("MACEMU_ADAPTIVE_PACING","10",1);
+	assert(!adaptive_pacing_enabled());
+	setenv("MACEMU_ADAPTIVE_PACING","1",1);
+	assert(adaptive_pacing_enabled());
+	CounterPoll counter;
+	uint64_t now=10000;
+	uint32_t value=UINT32_MAX-1;
+	auto sample=[&](bool eligible=true) {
+		return counter.observe(128,8192,value,now+=10,eligible);
+	};
+	// Static values, irregular updates and isolated reads never wait.
+	for (int i=0;i<800;i++) assert(!sample());
+	for (int i=0;i<3;i++) { now+=7000; ++value; assert(!sample()); }
+	auto burst=[&]() {
+		for (int i=0;i<23;i++) assert(!sample());
+		return sample();
+	};
+	assert(burst()==100); counter.feedback(true);
+	assert(burst()==200); counter.feedback(true);
+	assert(burst()==400); counter.feedback(false);
+	assert(burst()==100);
+	assert(!sample(false));
+	for (int i=0;i<20;i++) { burst(); counter.feedback(true); }
+	assert(counter.spent==4800 && !burst());
+	value+=3;
+	assert(!sample() && !burst() && !counter.confidence);
+	for (int i=0;i<3;i++) { now+=9000; ++value; assert(!sample()); }
+	assert(!counter.observe(128,8196,value,now+=10,true));
+	assert(!counter.confidence);
+	for (int i=0;i<3;i++) { now+=9000; ++value; assert(!sample()); }
+	assert(!counter.observe(136,8192,value,now+=10,true));
+	assert(!counter.confidence);
+	assert(!counter.observe(136,8192,value,1,true));
+	assert(!counter.observe(136,8192,value,100000,true));
+	puts("PASS adaptive pacing confidence, wrap, budget, signals and resets");
 	assert(!tick_wait_window(20000, 0));
 	assert(!tick_wait_window(20000, 19999));
 	assert(!tick_wait_window(20000, 23499));

@@ -28,6 +28,17 @@
 #endif
 #include "cpu/vm.hpp"
 #include "cpu/ppc/ppc-cpu.hpp"
+#ifdef SHEEPSHAVER
+#include "arm64_leaf.h"
+#ifdef MACEMU_ARM64_LEAF
+extern uint32 RAMBase, RAMSize;
+extern uint8 *RAMBaseHost;
+extern thread_local uint32 decoded_pages[32768];
+extern unsigned long block_errors;
+unsigned long register_moves, register_words, register_checks;
+static thread_local auto register_mode=a64leaf::RegisterMoves::select();
+#endif
+#endif
 #include "cpu/ppc/ppc-bitfields.hpp"
 #include "cpu/ppc/ppc-operands.hpp"
 #include "cpu/ppc/ppc-operations.hpp"
@@ -615,6 +626,38 @@ void powerpc_cpu::execute_loadstore_multiple(uint32 opcode)
 	}
 */
 	int r = LD ? rD_field::extract(opcode) : rS_field::extract(opcode);
+#ifdef MACEMU_ARM64_LEAF
+	using Moves=a64leaf::RegisterMoves;
+	const unsigned count=32-r, bytes=4*count;
+	uint32 shadow[32];
+	uint8 copy[128], *checked=nullptr;
+	if (register_mode!=a64leaf::Off && !is_logging() && spcflags().empty() &&
+		RAMBaseHost && Moves::valid(RAMBase,RAMSize,ea,bytes) &&
+		(!LD || ((opcode>>16)&31)==0 || int((opcode>>16)&31)<r)) {
+		uint8 *mem=RAMBaseHost+(ea-RAMBase);
+		auto code=[](uint32 addr) {
+			return decoded_pages[addr>>17] & (uint32(1)<<((addr>>12)&31));
+		};
+		// Never widen an access into a special mapping or a code write.
+		if (vm_do_get_real_address(ea)==mem &&
+			vm_do_get_real_address(ea+bytes-1)==mem+bytes-1 &&
+			(LD || (!code(ea) && !code(ea+bytes-1)))) {
+			static thread_local Moves moves;
+			if (auto fn=moves.get(~uint32(0)<<r,LD)) {
+				++register_moves;
+				register_words+=count;
+				if (register_mode==a64leaf::Native) {
+					fn(regs().gpr,mem);
+					increment_pc(4);
+					return;
+				}
+				checked=mem;
+				memcpy(shadow,regs().gpr,sizeof shadow);
+				fn(shadow,LD?mem:copy);
+			}
+		}
+	}
+#endif
 	while (r <= 31) {
 		if (LD)
 			gpr(r) = vm_read_memory_4(ea);
@@ -623,6 +666,15 @@ void powerpc_cpu::execute_loadstore_multiple(uint32 opcode)
 		r++;
 		ea += 4;
 	}
+#ifdef MACEMU_ARM64_LEAF
+	if (checked) {
+		++register_checks;
+		if (memcmp(shadow,regs().gpr,sizeof shadow) || (!LD && memcmp(copy,checked,bytes))) {
+			++block_errors;
+			register_mode=a64leaf::Off;
+		}
+	}
+#endif
 
 	increment_pc(4);
 }

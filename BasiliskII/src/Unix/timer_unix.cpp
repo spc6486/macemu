@@ -22,7 +22,7 @@
 #include "macos_util.h"
 #include "timer.h"
 #include "tick_wait.h"
-#if defined(MACEMU_HAVE_TICK_WAIT) && defined(SHEEPSHAVER)
+#if defined(MACEMU_HAVE_TICK_WAIT)
 #include <atomic>
 #endif
 
@@ -373,11 +373,41 @@ static int idle_sem_ok = -1;
 // idle_resume also signals this condition for audio and other interrupts.
 // A signal racing with entry can be missed, so always arm a short monotonic
 // timeout. Never enter the unbounded Finder idle path from a guest poll.
-#ifdef SHEEPSHAVER
 static std::atomic<uint64_t> next_tick_us{0};
 void tick_wait_set_deadline(uint64_t next)
 {
 	next_tick_us.store(next, std::memory_order_relaxed);
+}
+
+#ifndef BOOKMAC_TIMING_RELEASE
+unsigned long pace_reads, pace_waits, pace_timeouts, pace_elapsed_us;
+void pace_counter(uint32_t site, uint32_t addr, uint32_t value)
+{
+#ifdef IDLE_USES_COND_WAIT
+	static thread_local CounterPoll poll;
+	++pace_reads;
+	const uint64_t now=GetTicks_usec();
+	const uint64_t next=next_tick_us.load(std::memory_order_relaxed);
+	const unsigned us=poll.observe(site,addr,value,now,tick_wait_window(now,next));
+	if (!us) return;
+	if (pthread_mutex_trylock(&idle_lock)) { poll.feedback(false); return; }
+	timespec limit;
+	if (clock_gettime(CLOCK_MONOTONIC,&limit)!=0 ||
+		!tick_wait_window(GetTicks_usec(),next_tick_us.load(std::memory_order_relaxed))) {
+		pthread_mutex_unlock(&idle_lock);
+		poll.feedback(false);
+		return;
+	}
+	limit.tv_nsec+=us*1000;
+	if (limit.tv_nsec>=1000000000) { ++limit.tv_sec; limit.tv_nsec-=1000000000; }
+	++pace_waits;
+	const int rc=pthread_cond_clockwait(&idle_cond,&idle_lock,CLOCK_MONOTONIC,&limit);
+	pthread_mutex_unlock(&idle_lock);
+	poll.feedback(rc==ETIMEDOUT);
+	pace_timeouts+=rc==ETIMEDOUT;
+	const uint64_t end=GetTicks_usec();
+	if (end>=now && end-now<1000000) pace_elapsed_us+=end-now;
+#endif
 }
 #endif
 

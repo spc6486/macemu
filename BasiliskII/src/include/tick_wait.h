@@ -53,4 +53,53 @@ static inline bool tick_wait_window(uint64_t now, uint64_t next)
 
 extern void tick_wait_set_deadline(uint64_t next);
 extern void tick_wait_once();
+
+static inline bool adaptive_pacing_enabled()
+{
+	const char *s = getenv("MACEMU_ADAPTIVE_PACING");
+	return s && s[0]=='1' && !s[1];
+}
+
+// Only short, side-effect-free counter accessors submit observations.
+// Learn a ticking word from three unit increments before allowing a
+// burst of repeated reads to yield. No guest instruction is skipped.
+struct CounterPoll {
+	uint32_t pc=0, address=0, value=0;
+	uint64_t changed=0, last=0;
+	unsigned confidence=0, repeated=0, step=0, spent=0;
+
+	unsigned observe(uint32_t site, uint32_t addr, uint32_t word, uint64_t now, bool eligible) {
+		if (!last || pc!=site || address!=addr || now<last || now-changed>60000) {
+			pc=site; address=addr; value=word; last=changed=now;
+			confidence=repeated=step=spent=0;
+			return 0;
+		}
+		const uint64_t age=now-changed, gap=now-last;
+		last=now;
+		if (word!=value) {
+			if (word-value==1 && age>=6000 && age<=55000 && gap<30000) {
+				if (confidence<3) ++confidence;
+			} else confidence=0;
+			value=word; changed=now; repeated=step=spent=0;
+			return 0;
+		}
+		if (!eligible || gap>2000) {
+			repeated=step=0;
+			return 0;
+		}
+		if (confidence<3 || spent>=4800 || ++repeated<24) return 0;
+		repeated=0;
+		unsigned us=100u<<step;
+		if (us>4800-spent) us=4800-spent;
+		spent+=us;
+		return us;
+	}
+
+	void feedback(bool timeout) {
+		if (!timeout) step=0;
+		else if (step<2) ++step;
+	}
+};
+
+extern void pace_counter(uint32_t site, uint32_t addr, uint32_t value);
 #endif

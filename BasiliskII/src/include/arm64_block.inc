@@ -7,6 +7,75 @@ inline const uint8_t *ram_word(const uint8_t *host, Word base, Word size, Word a
         size<4 || addr-base>size-4) return nullptr;
     return host+(addr-base);
 }
+
+// MOVEM.L and LMW/STMW both map an ordered subset of the integer
+// register file to a packed sequence of big-endian words. Specialize
+// the order and offsets, never a guest pointer or an operand value.
+struct RegisterMoves {
+    using Fn = void (*)(Word *, uint8_t *);
+    struct Entry {
+        Page page;
+        Word mask=0;
+        bool load=false;
+        bool compile(Word bits,bool read) {
+            Word *p=page.begin(2+3*32);
+            if (!p) return false;
+            *p++=landing;
+            unsigned n=0;
+            for (unsigned i=0;bits;) {
+                if (!(bits&1)) { bits>>=1; ++i; continue; }
+                unsigned src=read?n:i, dst=read?i:n;
+                unsigned from=read?1:0, to=1-from;
+                if ((bits&15)==15) {
+                    *p++=0x3cc00000u|(src<<14)|(from<<5); // LDUR Q0
+                    *p++=0x6e200800u;                     // REV32 V0.16B
+                    *p++=0x3c800000u|(dst<<14)|(to<<5);   // STUR Q0
+                    bits>>=4; i+=4; n+=4;
+                } else {
+                    *p++=0xb9400002u|(src<<10)|(from<<5); // LDR W2
+                    *p++=0x5ac00842u;                     // REV W2
+                    *p++=0xb9000002u|(dst<<10)|(to<<5);   // STR W2
+                    bits>>=1; ++i; ++n;
+                }
+            }
+            *p++=ret;
+            return page.seal(p);
+        }
+    };
+    Entry slots[64];
+    static Mode select() {
+        const char *s=getenv("MACEMU_REGISTER_JIT");
+        if (!s || strcmp(s,"1") || !multi_enabled()) return Off;
+        const char *m=getenv("MACEMU_ARM64_LEAF");
+        if (m && !strcmp(m,"pixels")) return Native;
+        return mode()==Verify ? Verify : Off;
+    }
+    static Word reverse16(Word v) {
+        v=((v&0x5555)<<1)|((v>>1)&0x5555);
+        v=((v&0x3333)<<2)|((v>>2)&0x3333);
+        v=((v&0x0f0f)<<4)|((v>>4)&0x0f0f);
+        return __builtin_bswap16(v);
+    }
+    static bool valid(Word base,Word size,Word addr,unsigned bytes) {
+        return bytes>=16 && bytes<=128 && !(addr&3) && size>=4096+bytes &&
+            base<=~Word(0)-(size-1) && addr>=base && addr-base>=4096 && addr-base<=size-bytes;
+    }
+    Fn get(Word mask,bool load) {
+        if (!mask) return nullptr;
+        unsigned key=((mask*0x9e3779b9u)>>27)*2+load;
+        // Limit executable memory and never recompile on a collision.
+        for (unsigned k=0;k<8;k++) {
+            Entry &e=slots[(key+2*k)&63];
+            if (!e.mask) {
+                e.mask=mask; e.load=load;
+                if (!e.compile(mask,load)) return nullptr;
+            }
+            if (e.mask==mask && e.load==load)
+                return e.page.failed ? nullptr : reinterpret_cast<Fn>(e.page.code);
+        }
+        return nullptr;
+    }
+};
 struct Writer {
     Word *p;
     explicit Writer(Word *start):p(start) { *p++=landing; }

@@ -88,6 +88,7 @@ using std::string;
 #include "rom_patches.h"
 #include "xpram.h"
 #include "timer.h"
+#include "tick_wait.h"
 #include "video.h"
 #include "emul_op.h"
 #include "prefs.h"
@@ -1342,6 +1343,9 @@ static void *tick_func(void *arg)
 		if (!tick_inhibit)
 			one_tick();
 		next += 16625;
+#if defined(MACEMU_HAVE_TICK_WAIT) && !defined(BOOKMAC_TIMING_RELEASE)
+		tick_wait_set_deadline(next);
+#endif
 		int64 delay = next - GetTicks_usec();
 		if (delay > 0)
 			Delay_usec(delay);

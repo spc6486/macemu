@@ -244,10 +244,93 @@ void REGPARAM2 op_illg_1 (uae_u32 opcode)
     op_illg (cft_map (opcode));
 }
 
+#if defined(MACEMU_ARM64_LEAF) && DIRECT_ADDRESSING && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
+#define ARM64_UAE_DISPATCH 1
+unsigned long register_moves, register_words, register_checks;
+static cpuop_func *movem_saved[2];
+static a64leaf::Mode movem_mode;
+
+#ifdef MACEMU_HAVE_TICK_WAIT
+static cpuop_func *absolute_saved;
+static void REGPARAM2 observe_counter_read(uae_u32 opcode)
+{
+	const uint32 pc=m68k_getpc();
+	absolute_saved(opcode);
+	// LINK A6,#0 / MOVE.L (abs).L,D0 / UNLK A6 / RTS.
+	// Inspect the actual result only after the normal handler succeeds.
+	if (RAMSize<14 || pc-4-RAMBaseMac>RAMSize-14 || pc+6!=m68k_getpc() ||
+		regs.spcflags || regs.t0 || regs.t1 || regs.intmask ||
+		ReadMacInt32(pc-4)!=0x4e560000 || ReadMacInt32(pc+6)!=0x4e5e4e75)
+		return;
+	uint32 addr=ReadMacInt32(pc+2);
+	if (!(addr&1) && addr-RAMBaseMac>=4096 && addr-RAMBaseMac<=RAMSize-4)
+		pace_counter(pc,addr,regs.regs[0]);
+}
+#endif
+
+template<bool Load>
+static void REGPARAM2 movem_stack(uae_u32 opcode)
+{
+	using Moves=a64leaf::RegisterMoves;
+	auto original=movem_saved[Load];
+	uint32 pc=m68k_getpc();
+	if (movem_mode==a64leaf::Off || !RAMBaseHost || RAMSize<4 || (pc&1) ||
+		pc-RAMBaseMac>RAMSize-4 || regs.spcflags || regs.t0 || regs.t1)
+		return original(opcode);
+	uint32 mask=ReadMacInt16(pc+2);
+	if (!Load) mask=Moves::reverse16(mask);
+	// Keep A7-in-list semantics and odd or exceptional accesses in UAE.
+	const unsigned count=__builtin_popcount(mask), bytes=4*count;
+	const uint32 sp=regs.regs[15], addr=Load ? sp : sp-bytes;
+	if ((mask&0x8000) || !Moves::valid(RAMBaseMac,RAMSize,addr,bytes) ||
+		sp<RAMBaseMac || sp-RAMBaseMac>RAMSize || addr>~uint32(0)-bytes ||
+		(!Load && addr<pc+4 && pc<addr+bytes))
+		return original(opcode);
+	static thread_local Moves moves;
+	auto fn=moves.get(mask,Load);
+	if (!fn) return original(opcode);
+	uint8 *mem=RAMBaseHost+(addr-RAMBaseMac);
+	uint32 next=Load ? sp+bytes : addr;
+	if (movem_mode==a64leaf::Verify) {
+		uint32 shadow[16]; uint8 copy[64];
+		memcpy(shadow,regs.regs,sizeof shadow);
+		fn(shadow,Load?mem:copy);
+		shadow[15]=next;
+		original(opcode);
+		++register_checks;
+		if (m68k_getpc()!=pc+4 || memcmp(shadow,regs.regs,sizeof shadow) ||
+			(!Load && memcmp(copy,mem,bytes))) {
+			++block_errors;
+			movem_mode=a64leaf::Off;
+		}
+	} else {
+		fn(regs.regs,mem);
+		regs.regs[15]=next;
+		m68k_incpc(4);
+	}
+	++register_moves;
+	register_words+=count;
+}
+#endif
 
 void init_m68k (void)
 {
     int i;
+#ifdef ARM64_UAE_DISPATCH
+#ifdef MACEMU_HAVE_TICK_WAIT
+    if (adaptive_pacing_enabled() && !absolute_saved) {
+        absolute_saved=cpufunctbl[cft_map(0x2039)];
+        cpufunctbl[cft_map(0x2039)]=observe_counter_read;
+    }
+#endif
+    movem_mode=a64leaf::RegisterMoves::select();
+    if (movem_mode!=a64leaf::Off && !movem_saved[0]) {
+        movem_saved[0]=cpufunctbl[cft_map(0x48e7)];
+        movem_saved[1]=cpufunctbl[cft_map(0x4cdf)];
+        cpufunctbl[cft_map(0x48e7)]=movem_stack<false>;
+        cpufunctbl[cft_map(0x4cdf)]=movem_stack<true>;
+    }
+#endif
 
     for (i = 0 ; i < 256 ; i++) {
 	int j;
@@ -263,6 +346,19 @@ void init_m68k (void)
 
 void exit_m68k (void)
 {
+#ifdef ARM64_UAE_DISPATCH
+#ifdef MACEMU_HAVE_TICK_WAIT
+    if (absolute_saved) {
+        cpufunctbl[cft_map(0x2039)]=absolute_saved;
+        absolute_saved=nullptr;
+    }
+#endif
+    if (movem_saved[0]) {
+        cpufunctbl[cft_map(0x48e7)]=movem_saved[0];
+        cpufunctbl[cft_map(0x4cdf)]=movem_saved[1];
+        movem_saved[0]=movem_saved[1]=nullptr;
+    }
+#endif
 	fpu_exit ();
 }
 

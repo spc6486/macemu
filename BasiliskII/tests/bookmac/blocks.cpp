@@ -22,6 +22,41 @@ int main() {
     }
     std::mt19937 span_random(755);
     {
+        using M=RegisterMoves;
+        assert(!M::valid(0,8192,4092,16) && !M::valid(0,8192,4098,16));
+        assert(!M::valid(0,8192,8180,16) && M::valid(0,8192,8176,16));
+        assert(!M::valid(0xfffff000,8192,4096,16));
+        assert(!M::valid(0,8192,4096,12) && M::valid(0,8192,4096,128));
+        for (Word i=0;i<65536;i++) {
+            Word reversed=0;
+            for (unsigned k=0;k<16;k++) reversed|=((i>>k)&1)<<(15-k);
+            assert(M::reverse16(i)==reversed);
+        }
+        for (unsigned i=0;i<288;i++) {
+            M code;
+            Word bits=i<32 ? ~Word(0)<<i : (span_random()&0x7fff)|0x4411;
+            uint8_t mem[136], ref[136];
+            Word regs[32], out[32];
+            memset(mem,0xa7,sizeof mem);
+            memcpy(ref,mem,sizeof ref);
+            unsigned n=4;
+            for (unsigned j=0;j<32;j++) {
+                regs[j]=span_random();
+                if (!(bits&(Word(1)<<j))) continue;
+                for (unsigned k=0;k<4;k++) ref[n++]=uint8_t(regs[j]>>(24-8*k));
+            }
+            auto store=code.get(bits,false), load=code.get(bits,true);
+            assert(store && load && store==code.get(bits,false) && !code.get(0,true));
+            store(regs,mem+4);
+            assert(!memcmp(mem,ref,sizeof mem));
+            memset(out,0,sizeof out);
+            load(out,mem+4);
+            for (unsigned j=0;j<32;j++)
+                assert(out[j]==((bits>>j)&1 ? regs[j] : 0));
+            assert(!memcmp(mem,ref,sizeof mem));
+        }
+    }
+    {
         uint8_t ram[16384]={}, *code=ram+sizeof ram-52;
         const uint8_t group[]={0x30,0x18,0x2c,0x33,0x0c,0,0x23,0x86,0x70,0,0x22,0xc6};
         const uint8_t tail[]={0x51,0xc9,0xff,0xce};

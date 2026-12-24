@@ -40,7 +40,7 @@ static bool retry_via_enabled()
 #include "video.h"
 #include "packed_display.h"
 // Conservative page set. Never clear a bit while a decoded block can exist.
-static thread_local uint32 decoded_pages[32768];
+thread_local uint32 decoded_pages[32768];
 #endif
 #ifdef MACEMU_FIXED_WORK
 #include "fixed_work.h"
@@ -646,6 +646,9 @@ void powerpc_cpu::execute(uint32 entry)
 {
 #if defined(MACEMU_HAVE_TICK_WAIT) && PPC_DECODE_CACHE
 	static const bool allow_poll = tick_wait_enabled();
+#if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
+	static const bool adaptive_poll = adaptive_pacing_enabled();
+#endif
 	TickPoll poll;
 	uint32 tick_return = 0;
 #endif
@@ -1457,6 +1460,19 @@ void powerpc_cpu::execute(uint32 entry)
 				if (bi->size==7 && bi->di[0].opcode==0xdc050008 && !gpr(7) &&
 					spcflags().empty() && !is_logging())
 					a64leaf::packed_display().finish(bi->di,bi->size,regs().gpr);
+#ifdef MACEMU_HAVE_TICK_WAIT
+				// LWZ Rx,disp(r2) / LWZ r3,0(Rx) / BLR. Observe the
+				// completed load without reading guest data a second time.
+				if (adaptive_poll && bi->size==3 && bi->di[2].opcode==0x4e800020 &&
+					(bi->di[0].opcode&0xfc1f0000)==0x80020000) {
+					unsigned r=(bi->di[0].opcode>>21)&31;
+					if (r>3 && bi->di[1].opcode==(0x80600000|(r<<16)) &&
+						RAMSize>=4100 && !(gpr(r)&3) && gpr(r)-RAMBase>=4096 &&
+						gpr(r)-RAMBase<=RAMSize-4 && spcflags().empty() &&
+						!is_logging() && vm_read_memory_4(XLM_IRQ_NEST)==0)
+						pace_counter(bi->pc,gpr(r),gpr(3));
+				}
+#endif
 #endif
 #ifdef MACEMU_FIXED_WORK
 				if (bench.store && (ctr()!=bench.warm+bench.rounds-bench.completed ||
