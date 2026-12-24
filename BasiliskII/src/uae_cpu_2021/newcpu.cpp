@@ -1659,98 +1659,21 @@ int m68k_do_specialties(void)
 	return 0;
 }
 
-void m68k_do_execute (void)
+#if defined(ARM64_UAE_DISPATCH) && !defined(USE_CPU_EMUL_SERVICES)
+#define ARM64_SELECTIVE_DISPATCH 1
+// Keep native code generation and the large verification frame out of
+// the ordinary opcode loop. Only possible entry words call this helper.
+static __attribute__((noinline)) bool try_arm64_block(uae_u32 pc, uae_u32 opcode
+#ifdef MACEMU_FIXED_WORK
+    , FixedWork &bench
+#endif
+)
 {
-    uae_u32 pc;
-    uae_u32 opcode;
-#if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER) && DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
+    using Pixel = a64leaf::MPixelEntry;
     // Selective rendering has its own dispatch above the general block
     // cache. Avoid classifying every interpreted opcode in that mode.
     static thread_local auto mode = a64leaf::mode();
     const bool general_blocks = mode != a64leaf::Off && mode != a64leaf::Transfers;
-    // Map the filter once to GET_OPCODE's byte order. A zero mask
-    // leaves the general, adaptive and verification paths unchanged.
-    using Pixel = a64leaf::MPixelEntry;
-    const unsigned reject_mask = a64leaf::pixels_only() ? cft_map(Pixel::Reject) : 0;
-#endif
-#ifdef MACEMU_FIXED_WORK
-    FixedWork bench(RAMBaseHost,RAMBaseMac,RAMSize);
-    // move.l -4(a0,d2.l),d0 / add.l d0,d1 / eor.l d2,d1 /
-    // swap d1 twice / tst.l d0 / bne.s start
-    const uint16 loop[]={0x2030,0x28fc,0xd280,0xb581,0x4841,0x4841,0x4a80,0x66f0};
-    // Two ROL.L / MOVE.B pairs, TST.L D4, BNE.S
-    const uint16 pack[]={0xe199,0x1204,0xe199,0x1204,0x4a84,0x66f4};
-    regs.regs[4]=bench.input;
-    // Move one byte, add to D1, test, DBRA D3. Reset D3 on fallthrough.
-    const uint16 indexed[]={0x1030,0x28fc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
-    const uint16 post[]={0x1018,0xd280,0x4a81,0x51cb,0xfff8,0x76ff,0x60f2};
-    // MOVE.W -16(A0,D2.L*4),D0 or -4(A0),D0 with identical work.
-    const uint16 scaled[]={0x3030,0x2cf0,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
-    const uint16 displaced[]={0x3028,0xfffc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
-    // Two taken branches. The skipped word is illegal if the link is wrong.
-    const uint16 multi[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
-                          0x4a80,0xb581,0x4841,0x4841,0x4a80,0x66e8};
-    const uint16 trace[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
-                          0x4a80,0xb581,0x4841,0x4841,0x4a80,0x6602,0x4afc,
-                          0x4a80,0x4841,0x4841,0x4a80,0x66dc};
-    const uint16 *program=bench.trace?trace:bench.multi?multi:bench.scaled?scaled:bench.displaced?displaced:
-        (bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
-    for (unsigned i=0;i<(bench.trace?18u:bench.multi?12u:bench.post?7u:bench.rotate?6u:8u);i++)
-        WriteMacInt16(bench.start_pc+2*i,bench.word && program==indexed && !i?0x3030:program[i]);
-    regs.regs[0]=0;
-    regs.regs[3]=0xffff;
-    regs.regs[8]=RAMBaseMac+8192+(bench.displaced?4:0);
-    if (bench.stream) {
-        if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
-        regs.regs[8]=RAMBaseMac+131072;
-        for (unsigned i=0;i<bench.warm+bench.rounds;i++)
-            WriteMacInt8(regs.regs[8]+i,uint8(i));
-    }
-    regs.regs[1]=0;
-    regs.regs[2]=4;
-    m68k_setpc(bench.start_pc);
-    regs.t0=regs.t1=0;
-#endif
-    for (;;) {
-	regs.fault_pc = pc = m68k_getpc();
-#ifdef FULL_HISTORY
-#ifdef NEED_TO_DEBUG_BADLY
-	history[lasthist] = regs;
-	historyf[lasthist] =  regflags;
-#else
-	history[lasthist] = m68k_getpc();
-#endif
-	if (++lasthist == MAX_HIST) lasthist = 0;
-	if (lasthist == firsthist) {
-	    if (++firsthist == MAX_HIST) firsthist = 0;
-	}
-#endif
-
-#ifndef FULLMMU
-#ifdef ARAM_PAGE_CHECK
-	if (((pc ^ pc_page) > ARAM_PAGE_MASK)) {
-	    check_ram_boundary(pc, 2, false);
-	    pc_page = pc;
-	    pc_offset = (uintptr)get_real_address(pc, 0, sz_word) - pc;
-	}
-#else
-	check_ram_boundary(pc, 2, false);
-#endif
-#endif
-	opcode = GET_OPCODE;
-#ifdef MACEMU_COUNT_GUEST
-	++guest_executed;
-#endif
-#ifdef MACEMU_PROFILE_OPS
-	profile_guest(cft_map(opcode), cft_map(opcode)>>8);
-#endif
-#ifdef FLIGHT_RECORDER
-	m68k_record_step(m68k_getpc(), cft_map(opcode));
-#endif
-#if defined(MACEMU_ARM64_LEAF) && !defined(FULLMMU) && !defined(DEBUGGER) && !defined(FLIGHT_RECORDER)
-#if DIRECT_ADDRESSING && !defined(USE_CPU_EMUL_SERVICES)
-	if (__builtin_expect((opcode & reject_mask) != 0, 1))
-		goto interpret_one;
 	if (cft_map(opcode)==Pixel::Span && a64leaf::indexed_spans()!=a64leaf::SpanMode::Off &&
 		a64leaf::multi_enabled() &&
 		a64leaf::pixel_mode()==a64leaf::PixelMode::All &&
@@ -1805,7 +1728,7 @@ void m68k_do_execute (void)
 				if (++laps==limit || out!=pc || regs.spcflags || regs.t0 || regs.t1 ||
 					emulated_ticks>=65512 || spans==a64leaf::Off) break;
 			}
-			if (laps) goto block_done;
+			if (laps) return true;
 		}
 	}
 	if ((cft_map(opcode)==Pixel::Rows || cft_map(opcode)==Pixel::Column || cft_map(opcode)==Pixel::Masked) &&
@@ -1871,7 +1794,7 @@ void m68k_do_execute (void)
 				row=file[9];
 				dst=file[10];
 			}
-			if (laps) goto block_done;
+			if (laps) return true;
 		}
 	}
 	// Check the opcode class once before touching the block cache.
@@ -1882,9 +1805,9 @@ void m68k_do_execute (void)
 			// CMP and TST are normally loop tails. Packed rotations alternate PCs.
 			if ((op>>8)==0x4a || a64leaf::MBlock::cmp(op) ||
 				(!a64leaf::MBlock::rotate(op) && !filter.revisit(pc)))
-				goto interpret_one;
+				return false;
 			if (a64leaf::MBlock::post(op) && filter.repeated(pc,regs.regs[8+(op&7)]))
-				goto interpret_one;
+				return false;
 		}
 		// Never cross a tick check, a trace boundary or the end of mapped RAM.
 		if (mode != a64leaf::Off && mode != a64leaf::Transfers && !regs.spcflags && !regs.t1 && !regs.t0 &&
@@ -2028,15 +1951,136 @@ void m68k_do_execute (void)
 #ifdef MACEMU_COUNT_GUEST
 				guest_executed+=b.count()-1;
 #endif
-				goto block_done;
+				return true;
 			}
 		}
 	}
-interpret_one:
+	return false;
+}
+
+static inline uaecptr dispatch_pc()
+{
+	// In direct addressing m68k_setpc anchors pc_oldp at MEMBaseDiff+pc.
+	// pc_p tracks every increment. Subtract the mapping bias and truncate
+	// to the guest address width, including across a 32-bit wrap.
+	return get_virtual_address(regs.pc_p);
+}
+unsigned long dispatch_pc_checks;
+#else
+static inline uaecptr dispatch_pc() { return m68k_getpc(); }
+#endif
+
+void m68k_do_execute (void)
+{
+    uae_u32 pc;
+    uae_u32 opcode;
+#ifdef ARM64_SELECTIVE_DISPATCH
+    // Map the filter once to GET_OPCODE's byte order. A zero mask
+    // leaves the general, adaptive and verification paths unchanged.
+    using Pixel = a64leaf::MPixelEntry;
+    const unsigned reject_mask = a64leaf::pixels_only() ? cft_map(Pixel::Reject) : 0;
+    const bool verify_pc = a64leaf::mode()==a64leaf::Verify;
+#endif
+#ifdef MACEMU_FIXED_WORK
+    FixedWork bench(RAMBaseHost,RAMBaseMac,RAMSize);
+    // move.l -4(a0,d2.l),d0 / add.l d0,d1 / eor.l d2,d1 /
+    // swap d1 twice / tst.l d0 / bne.s start
+    const uint16 loop[]={0x2030,0x28fc,0xd280,0xb581,0x4841,0x4841,0x4a80,0x66f0};
+    // Two ROL.L / MOVE.B pairs, TST.L D4, BNE.S
+    const uint16 pack[]={0xe199,0x1204,0xe199,0x1204,0x4a84,0x66f4};
+    regs.regs[4]=bench.input;
+    // Move one byte, add to D1, test, DBRA D3. Reset D3 on fallthrough.
+    const uint16 indexed[]={0x1030,0x28fc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    const uint16 post[]={0x1018,0xd280,0x4a81,0x51cb,0xfff8,0x76ff,0x60f2};
+    // MOVE.W -16(A0,D2.L*4),D0 or -4(A0),D0 with identical work.
+    const uint16 scaled[]={0x3030,0x2cf0,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    const uint16 displaced[]={0x3028,0xfffc,0xd280,0x4a81,0x51cb,0xfff6,0x76ff,0x60f0};
+    // Two taken branches. The skipped word is illegal if the link is wrong.
+    const uint16 multi[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
+                          0x4a80,0xb581,0x4841,0x4841,0x4a80,0x66e8};
+    const uint16 trace[]={0x2030,0x28fc,0xd280,0x4a80,0x6602,0x4afc,
+                          0x4a80,0xb581,0x4841,0x4841,0x4a80,0x6602,0x4afc,
+                          0x4a80,0x4841,0x4841,0x4a80,0x66dc};
+    const uint16 *program=bench.trace?trace:bench.multi?multi:bench.scaled?scaled:bench.displaced?displaced:
+        (bench.indexed || bench.word)?indexed:bench.post?post:bench.rotate?pack:loop;
+    for (unsigned i=0;i<(bench.trace?18u:bench.multi?12u:bench.post?7u:bench.rotate?6u:8u);i++)
+        WriteMacInt16(bench.start_pc+2*i,bench.word && program==indexed && !i?0x3030:program[i]);
+    regs.regs[0]=0;
+    regs.regs[3]=0xffff;
+    regs.regs[8]=RAMBaseMac+8192+(bench.displaced?4:0);
+    if (bench.stream) {
+        if (RAMSize<131072+bench.warm+bench.rounds) _Exit(2);
+        regs.regs[8]=RAMBaseMac+131072;
+        for (unsigned i=0;i<bench.warm+bench.rounds;i++)
+            WriteMacInt8(regs.regs[8]+i,uint8(i));
+    }
+    regs.regs[1]=0;
+    regs.regs[2]=4;
+    m68k_setpc(bench.start_pc);
+    regs.t0=regs.t1=0;
+#endif
+    for (;;) {
+	regs.fault_pc = pc = dispatch_pc();
+#ifdef FULL_HISTORY
+#ifdef NEED_TO_DEBUG_BADLY
+	history[lasthist] = regs;
+	historyf[lasthist] =  regflags;
+#else
+	history[lasthist] = m68k_getpc();
+#endif
+	if (++lasthist == MAX_HIST) lasthist = 0;
+	if (lasthist == firsthist) {
+	    if (++firsthist == MAX_HIST) firsthist = 0;
+	}
+#endif
+
+#ifndef FULLMMU
+#ifdef ARAM_PAGE_CHECK
+	if (((pc ^ pc_page) > ARAM_PAGE_MASK)) {
+	    check_ram_boundary(pc, 2, false);
+	    pc_page = pc;
+	    pc_offset = (uintptr)get_real_address(pc, 0, sz_word) - pc;
+	}
+#else
+	check_ram_boundary(pc, 2, false);
 #endif
 #endif
-	(*cpufunctbl[opcode])(opcode);
-block_done:
+#if defined(ARM64_SELECTIVE_DISPATCH) && !defined(ARAM_PAGE_CHECK)
+	if (__builtin_expect(verify_pc, 0)) {
+		++dispatch_pc_checks;
+		if (pc!=m68k_getpc()) {
+			++block_errors;
+			regs.fault_pc = pc = m68k_getpc();
+		}
+	}
+	// Reuse the fault PC and preserve the dispatch table's byte order.
+	auto *word = (uae_u16 *)get_real_address(pc, 0, sz_word);
+#ifdef HAVE_GET_WORD_UNSWAPPED
+	opcode = do_get_mem_word_unswapped(word);
+#else
+	opcode = do_get_mem_word(word);
+#endif
+#else
+	opcode = GET_OPCODE;
+#endif
+#ifdef MACEMU_COUNT_GUEST
+	++guest_executed;
+#endif
+#ifdef MACEMU_PROFILE_OPS
+	profile_guest(cft_map(opcode), cft_map(opcode)>>8);
+#endif
+#ifdef FLIGHT_RECORDER
+	m68k_record_step(m68k_getpc(), cft_map(opcode));
+#endif
+#ifdef ARM64_SELECTIVE_DISPATCH
+	if (__builtin_expect((opcode & reject_mask) != 0, 1) ||
+	    !try_arm64_block(pc, opcode
+#ifdef MACEMU_FIXED_WORK
+	        , bench
+#endif
+	    ))
+#endif
+		(*cpufunctbl[opcode])(opcode);
 #ifdef MACEMU_FIXED_WORK
 	if (m68k_getpc()==bench.start_pc) {
         if (bench.stream) {
@@ -2053,7 +2097,7 @@ block_done:
 	continue;
 #endif
 	cpu_check_ticks();
-	regs.fault_pc = m68k_getpc();
+	regs.fault_pc = dispatch_pc();
 
 	if (SPCFLAGS_TEST(SPCFLAG_ALL_BUT_EXEC_RETURN)) {
 		if (m68k_do_specialties())
