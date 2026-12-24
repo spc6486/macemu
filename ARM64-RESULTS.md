@@ -1,6 +1,7 @@
 # BookMac ARM64 review · 15 December 2026
 
-See the [23 December CPU and dispatch results](#cpu-execution-and-dispatch),
+See the [24 December register and pacing tests](#register-transfers-and-adaptive-pacing),
+the [23 December CPU and dispatch results](#cpu-execution-and-dispatch),
 the [22 December SheepShaver fix](#sheepshaver-presentation-and-row-batching),
 the [19 December presentation tests](#basilisk-ii-presentation)
 and the [earlier normal-frequency trials](#normal-frequency-tests)
@@ -1428,3 +1429,94 @@ flagged soft thermal limiting. Excluded them and repeated after cooling.
 The 36 retained windows include two per build and comparison, four per
 build for Basilisk II Doom. The total test duration includes cooldowns
 and cannot establish sustained performance on a passively cooled unit.
+
+## Register transfers and adaptive pacing
+
+BookMac, 23–24 December 2026. Tested `92d87f44` on `arm64-jit`.
+Keep the [two options](BOOKMAC.md#register-transfers-and-adaptive-pacing)
+independent. Adaptive pacing showed a reliable reduction in CPU use
+in Doom II. The evidence for a general speedup from register translation
+is mixed. Both options remain off by default.
+
+* **Basilisk II, Doom II.** Pacing alone reduced process CPU by 13.8
+  percentage points and power by 0.37 W. The four paced windows each
+  used less CPU and power than every control window. Visible changes
+  per joule rose 6.3%. Enabling both options saved 0.14 W.
+* **SheepShaver, Doom II.** Pacing alone reduced CPU by 12.5 points.
+  The 0.05 W mean reduction falls within trial variation. With both
+  options enabled, native transfers fell from 3.23 million per second
+  with registers alone to 1.64 million while presentation stayed near
+  31.4 updates/s. The transfer count includes work in polling loops.
+* **Duke 3D.** Neither emulator submitted an eligible counter read.
+  Both stayed around a full core. Register translation alone gave
+  SheepShaver its best mean result, up 2.5% in visible updates/s and
+  4.3% in updates/J over the control. The ranges overlap (52.8–55.1
+  against 50.3–55.0 updates/s). The first two paired trials suggested
+  a slowdown with both options. Two further pairs reversed it.
+  Basilisk II with both options trailed its control by 0.9% and the
+  earlier executable by 1.7%. Avoid attributing small power differences
+  in Duke to pacing since it never waited.
+
+### Matched gameplay results
+
+Earlier is the prior experimental executable from `0ad52ba4` with two
+clean windows per workload. Control is the new executable with both
+options disabled. Registers, Pacing and Both use that same executable.
+All four settings have four clean windows each. All builds used the
+selective pixel JIT. The installed production emulators were untouched.
+
+CPU is emulator process time as a percentage of one core, including
+helper threads. System is busy time across all cores. Watts are measured
+at the PiPower output for the device. Temperature is the mean SoC value.
+Transfers/s counts native multiple-register instructions. Wait ms/s
+measures time spent in adaptive waits, including scheduling overhead.
+
+| Emulator | Game | Setting | Updates/s | CPU % | System % | W | Updates/J | °C | Transfers/s | Wait ms/s |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Basilisk II | Doom II | Earlier | 31.01 | 88.2 | 25.2 | 9.62 | 3.22 | 75.7 | 0 | 0 |
+| Basilisk II | Doom II | Control | 31.36 | 87.7 | 25.1 | 9.40 | 3.34 | 76.6 | 0 | 0 |
+| Basilisk II | Doom II | Registers | 31.80 | 87.7 | 25.4 | 9.41 | 3.38 | 76.6 | 42552 | 0 |
+| Basilisk II | Doom II | Pacing | 32.01 | 73.9 | 21.6 | 9.03 | 3.54 | 75.1 | 0 | 145 |
+| Basilisk II | Doom II | Both | 31.84 | 74.3 | 22.7 | 9.26 | 3.44 | 75.3 | 42535 | 140 |
+| Basilisk II | Duke 3D | Earlier | 53.16 | 100.1 | 29.6 | 9.74 | 5.46 | 77.4 | 0 | 0 |
+| Basilisk II | Duke 3D | Control | 52.71 | 100.7 | 28.9 | 10.06 | 5.24 | 77.5 | 0 | 0 |
+| Basilisk II | Duke 3D | Registers | 52.48 | 100.3 | 28.9 | 10.08 | 5.21 | 77.6 | 75564 | 0 |
+| Basilisk II | Duke 3D | Pacing | 52.81 | 100.4 | 29.0 | 9.88 | 5.35 | 77.7 | 0 | 0 |
+| Basilisk II | Duke 3D | Both | 52.25 | 100.3 | 29.2 | 9.85 | 5.30 | 78.3 | 75325 | 0 |
+| SheepShaver | Doom II | Earlier | 31.23 | 88.0 | 25.9 | 9.38 | 3.33 | 76.3 | 0 | 0 |
+| SheepShaver | Doom II | Control | 31.26 | 88.1 | 25.7 | 9.26 | 3.38 | 76.9 | 0 | 0 |
+| SheepShaver | Doom II | Registers | 31.44 | 88.6 | 25.7 | 9.38 | 3.35 | 76.9 | 3233957 | 0 |
+| SheepShaver | Doom II | Pacing | 31.22 | 75.6 | 22.8 | 9.21 | 3.39 | 75.5 | 0 | 129 |
+| SheepShaver | Doom II | Both | 31.44 | 75.6 | 22.5 | 9.26 | 3.40 | 75.9 | 1638800 | 132 |
+| SheepShaver | Duke 3D | Earlier | 52.17 | 100.6 | 29.7 | 9.61 | 5.43 | 78.3 | 0 | 0 |
+| SheepShaver | Duke 3D | Control | 52.66 | 100.2 | 29.2 | 9.87 | 5.33 | 79.0 | 0 | 0 |
+| SheepShaver | Duke 3D | Registers | 53.98 | 100.4 | 29.6 | 9.70 | 5.56 | 78.5 | 218559 | 0 |
+| SheepShaver | Duke 3D | Pacing | 52.83 | 100.6 | 29.4 | 9.92 | 5.33 | 78.4 | 0 | 0 |
+| SheepShaver | Duke 3D | Both | 52.96 | 100.1 | 29.5 | 9.78 | 5.42 | 78.6 | 231843 | 0 |
+
+### Checks and limits
+
+Ran both BookMac regression suites and checked the generated ARM64
+kernels on hardware. Four additional gameplay windows compared native
+register results and stores with the real interpreters. They recorded
+18,584,207 checks in total with zero reported mismatches. Cumulative
+check and operation counts agreed at the end of each window. Verification
+timings are excluded.
+
+Of 79 launches, 72 supplied performance data and four supplied verification
+data. Replaced two thermal soft-limit runs and one with invalid power
+telemetry. All 79 showed changing gameplay captures, 59.08–60.14 guest
+ticks/s, active HDMI audio samples, zero reported audio underruns, zero
+reported translator errors and a clean exit.
+
+Used disposable System 7.5.5 copies with a read-only games disk. Each
+launch used the ondemand governor at 600–2400 MHz, AC, 10% volume,
+fixed display brightness and no VNC viewer. Used cooldowns, reversed
+the run order and repeated the settings in groups by workload.
+Measured 18 seconds of Doom II attract mode or 15 seconds of Duke 3D
+Demo 1 after play began. Counted changes in the middle of seven SDL
+texture rows and used the median row count for each launch. Divided
+pooled counts by elapsed seconds and by estimated joules from one-second
+power observations. This measures presentation. Engine FPS and fixed
+amounts of completed game work were unavailable. Short cooled windows
+cannot predict uninterrupted play, input latency or battery life.

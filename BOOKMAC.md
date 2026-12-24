@@ -560,6 +560,53 @@ For a true control use the earlier executable. Run the cache comparison
 and both emulator suites before recording game results. See
 [CPU execution and dispatch](ARM64-RESULTS.md#cpu-execution-and-dispatch).
 
+### Register transfers and adaptive pacing
+
+These are independent, default-off options in the experimental Linux
+AArch64 build. Use a clean build of both emulators and the
+[selective settings](#sheepshaver-presentation-and-optional-row-batching)
+above. Set `MACEMU_RETRY_VIA=1` for SheepShaver. Restart after each
+change and leave `MACEMU_IDLE_PACING`, `MACEMU_TICK_WAIT` and
+`MACEMU_POLL_BACKOFF` unset to isolate the new controls.
+
+| Test | `MACEMU_REGISTER_JIT` | `MACEMU_ADAPTIVE_PACING` |
+| --- | --- | --- |
+| Same binary control | 0 | 0 |
+| Register transfers | 1 | 0 |
+| Counter pacing | 0 | 1 |
+| Both | 1 | 1 |
+
+* The register translator requires `MACEMU_MULTI_BLOCK=1` and
+  `MACEMU_ARM64_LEAF=pixels`. For correctness testing substitute
+  `MACEMU_ARM64_LEAF=verify`. The interpreter commits the instruction
+  while the native kernel works on a private destination. Check
+  `register_checks`, `register_moves`, `register_words`, `block_errors`
+  and `leaf_errors` in the running test process. Use native mode for
+  timing. Verification runs additional work.
+* The new kernels cover 68K MOVEM.L saves and restores on A7 and PPC
+  LMW/STMW with at least four registers. They specialize the mask and
+  direction and swap big-endian words in groups of four where possible.
+  The cache holds up to 64 kernels per instance. Unsupported masks,
+  misalignment, failed memory guards and cache misses that cannot be
+  compiled use the original instruction handler.
+* Pacing can run independently on supported Linux ARM64 interpreters
+  with the glibc condition wait path. It watches the completed result
+  of short 68K and PPC counter accessors. Three regular increments and
+  a burst of 24 repeated reads are required. The observed value can be
+  any word matching that pattern, so keep this experimental.
+  Each timeout allows the next request to grow from 100 to 200 to
+  400 microseconds. A signal resets this growth. The requested budget
+  per counter value is 4.8 ms. The scheduler can wake the thread later.
+  Waits require a fresh tick deadline 3.5 to 14.5 ms away.
+  No guest instruction is skipped and no frame cap is applied.
+  Inspect deltas of `pace_reads`, `pace_waits`, `pace_timeouts` and
+  `pace_elapsed_us`. Zero waits can be expected in a busy renderer.
+
+See the [BookMac measurements](ARM64-RESULTS.md#register-transfers-and-adaptive-pacing)
+before selecting a default.
+
+### Consolidation checklist
+
 The local `bookmac-efficiency` tip `6d2f698e` carries the standalone
 display and timing options on top of the `bookmac` stability changes.
 For a future consolidated fork, preserve its interpreter build as a
