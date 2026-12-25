@@ -380,6 +380,39 @@ void tick_wait_set_deadline(uint64_t next)
 }
 
 #ifndef BOOKMAC_TIMING_RELEASE
+#ifdef IDLE_USES_COND_WAIT
+static int pace_wait(unsigned us)
+{
+	if (pthread_mutex_trylock(&idle_lock)) return -1;
+	timespec limit;
+	if (clock_gettime(CLOCK_MONOTONIC,&limit)!=0 ||
+		!tick_wait_window(GetTicks_usec(),next_tick_us.load(std::memory_order_relaxed))) {
+		pthread_mutex_unlock(&idle_lock);
+		return -1;
+	}
+	limit.tv_nsec+=us*1000;
+	if (limit.tv_nsec>=1000000000) { ++limit.tv_sec; limit.tv_nsec-=1000000000; }
+	const int rc=pthread_cond_clockwait(&idle_cond,&idle_lock,CLOCK_MONOTONIC,&limit);
+	pthread_mutex_unlock(&idle_lock);
+	return rc;
+}
+#endif
+
+unsigned long blit_copies, blit_waits, blit_elapsed_us;
+void pace_blit()
+{
+#ifdef IDLE_USES_COND_WAIT
+	static thread_local BlitPoll poll;
+	++blit_copies;
+	const uint64_t now=GetTicks_usec();
+	const unsigned us=poll.observe(now,tick_wait_window(now,next_tick_us.load(std::memory_order_relaxed)));
+	if (!us || pace_wait(us)<0) return;
+	++blit_waits;
+	const uint64_t end=GetTicks_usec();
+	if (end>=now && end-now<1000000) blit_elapsed_us+=end-now;
+#endif
+}
+
 unsigned long pace_reads, pace_waits, pace_timeouts, pace_elapsed_us;
 void pace_counter(uint32_t site, uint32_t addr, uint32_t value)
 {
@@ -390,20 +423,10 @@ void pace_counter(uint32_t site, uint32_t addr, uint32_t value)
 	const uint64_t next=next_tick_us.load(std::memory_order_relaxed);
 	const unsigned us=poll.observe(site,addr,value,now,tick_wait_window(now,next));
 	if (!us) return;
-	if (pthread_mutex_trylock(&idle_lock)) { poll.feedback(false); return; }
-	timespec limit;
-	if (clock_gettime(CLOCK_MONOTONIC,&limit)!=0 ||
-		!tick_wait_window(GetTicks_usec(),next_tick_us.load(std::memory_order_relaxed))) {
-		pthread_mutex_unlock(&idle_lock);
-		poll.feedback(false);
-		return;
-	}
-	limit.tv_nsec+=us*1000;
-	if (limit.tv_nsec>=1000000000) { ++limit.tv_sec; limit.tv_nsec-=1000000000; }
-	++pace_waits;
-	const int rc=pthread_cond_clockwait(&idle_cond,&idle_lock,CLOCK_MONOTONIC,&limit);
-	pthread_mutex_unlock(&idle_lock);
+	const int rc=pace_wait(us);
 	poll.feedback(rc==ETIMEDOUT);
+	if (rc<0) return;
+	++pace_waits;
 	pace_timeouts+=rc==ETIMEDOUT;
 	const uint64_t end=GetTicks_usec();
 	if (end>=now && end-now<1000000) pace_elapsed_us+=end-now;

@@ -1508,8 +1508,15 @@ void powerpc_cpu::execute(uint32 entry)
 
 #if defined(MACEMU_ARM64_LEAF) && !PPC_EXECUTE_DUMP_STATE && !PPC_PROFILE_REGS_USE
 				if (bi->size==7 && bi->di[0].opcode==0xdc050008 && !gpr(7) &&
-					spcflags().empty() && !is_logging())
-					a64leaf::packed_display().finish(bi->di,bi->size,regs().gpr);
+					spcflags().empty() && !is_logging()) {
+					bool complete=a64leaf::packed_display().finish(bi->di,bi->size,regs().gpr);
+#ifdef MACEMU_HAVE_TICK_WAIT
+					if (complete && blit_pacing_enabled() && spcflags().empty() &&
+						vm_read_memory_4(XLM_IRQ_NEST)==0) pace_blit();
+#else
+					(void)complete;
+#endif
+				}
 #ifdef MACEMU_HAVE_TICK_WAIT
 				// LWZ Rx,disp(r2) / LWZ r3,0(Rx) / BLR. Observe the
 				// completed load without reading guest data a second time.

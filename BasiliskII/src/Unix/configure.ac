@@ -1218,18 +1218,19 @@ AC_CACHE_CHECK([whether sigaction handlers need to be reinstalled],
     #include <unistd.h>
     #endif
     #include <signal.h>
-    static int handled_signal = 0;
-    RETSIGTYPE sigusr1_handler(int) { handled_signal++; }
-    typedef RETSIGTYPE (*signal_handler)(int);
-    static signal_handler mysignal(int sig, signal_handler handler) {
-      struct sigaction old_sa;
-      struct sigaction new_sa;
-      new_sa.sa_handler = handler;
-      return ((sigaction(sig,&new_sa,&old_sa) < 0) ? SIG_IGN : old_sa.sa_handler);
-    }
-    int main(void) { /* returns 0 if signals need not to be reinstalled */
-      mysignal(SIGUSR1, sigusr1_handler); raise(SIGUSR1); raise(SIGUSR1);
-      exit(handled_signal == 2);
+    static volatile sig_atomic_t handled_signal = 0;
+    RETSIGTYPE sigusr1_handler(int) { handled_signal = 1; }
+    int main(void) {
+      struct sigaction action = {};
+      struct sigaction current;
+      action.sa_handler = sigusr1_handler;
+      /* A failed setup conservatively selects reinstallation. Query the
+         disposition after one delivery instead of risking a second raise
+         with a reset handler. Exit zero selects yes in AC_TRY_RUN. */
+      if (sigemptyset(&action.sa_mask) || sigaction(SIGUSR1, &action, NULL) ||
+          raise(SIGUSR1) || !handled_signal || sigaction(SIGUSR1, NULL, &current))
+        return 0;
+      return current.sa_handler == sigusr1_handler ? 1 : 0;
     }
   ], ac_cv_sigaction_need_reinstall=yes, ac_cv_sigaction_need_reinstall=no,
   dnl When cross-compiling, do not assume anything.

@@ -74,6 +74,7 @@
 #endif
 #if defined(SHEEPSHAVER) && defined(MACEMU_ARM64_LEAF)
 #include "packed_display.h"
+#include "tick_wait.h"
 #endif
 #include "vm_alloc.h"
 #include "cdrom.h"
@@ -1819,15 +1820,16 @@ static bool is_fullscreen(SDL_Window * window)
 #ifdef SHEEPSHAVER
 #ifdef MACEMU_ARM64_LEAF
 unsigned long packed_attempts, packed_presents;
-static void present_completed_blit()
+static bool present_completed_blit()
 {
 	if (!drv || !drv->scan_at_vbl || emul_suspended || toggle_fullscreen ||
 		emerg_quit || SDL_ThreadID() != sdl_renderer_thread_id ||
-		!can_scan_at_vbl(drv->mode, guest_surface)) return;
+		!can_scan_at_vbl(drv->mode, guest_surface)) return false;
 	++packed_attempts;
 	bool uploaded;
-	present_sdl_video(&drv->mode, &uploaded);
+	int result=present_sdl_video(&drv->mode, &uploaded);
 	packed_presents += uploaded;
+	return !result && !uploaded;
 }
 #endif
 
@@ -1851,9 +1853,16 @@ void VideoVBL(void)
 		return (!option || !strcmp(option,"1")) && a64leaf::multi_enabled() &&
 			a64leaf::pixels_only() && a64leaf::pixel_mode() == a64leaf::PixelMode::All;
 	}();
-	if (recover && !result && !uploaded && drv && drv->scan_at_vbl) {
+	static const bool second = [] {
+		const char *s=getenv("MACEMU_PACK_RECHECK");
+		return s && !strcmp(s,"1");
+	}();
+	const bool watch=a64leaf::pixels_only() && blit_pacing_enabled();
+	const bool retry=recover && !uploaded;
+	if ((retry || watch) && !result && drv && drv->scan_at_vbl) {
 		const auto &mode = drv->mode;
-		slot.arm(screen_base, mode.viXsize, mode.viYsize, mode.viRowBytes, present_completed_blit);
+		slot.arm(screen_base, mode.viXsize, mode.viYsize, mode.viRowBytes,
+			retry ? present_completed_blit : nullptr,watch,second);
 	}
 #else
 	present_sdl_video(drv && drv->scan_at_vbl ? &drv->mode : NULL);

@@ -4,7 +4,9 @@
 #include <initializer_list>
 
 static unsigned presents;
-static void submit() { ++presents; }
+static bool submit() { ++presents; return false; }
+static bool clean() { ++presents; return true; }
+static bool reset() { a64leaf::packed_display().cancel(); return true; }
 
 int main() {
     struct Op { uint32_t opcode; };
@@ -42,5 +44,16 @@ int main() {
     assert(!slot.present);
     slot.arm(base,0,height,pitch,submit);
     assert(!slot.present && presents==1);
-    puts("PASS packed completion, code, bounds, row pair, one-shot and reset");
+    slot.arm(base,width,height,pitch,clean,false,true);
+    assert(slot.finish(code,7,f) && slot.finish(code,7,f));
+    assert(!slot.finish(code,7,f) && presents==3);
+    slot.arm(base,width,height,pitch,submit,false,true);
+    assert(slot.finish(code,7,f) && !slot.finish(code,7,f) && presents==4);
+    slot.arm(base,width,height,pitch,reset,false,true);
+    assert(slot.finish(code,7,f) && !slot.present);
+    slot.arm(base,width,height,pitch,nullptr,true);
+    assert(slot.finish(code,7,f) && slot.finish(code,7,f) && presents==4);
+    slot.cancel();
+    assert(!slot.finish(code,7,f));
+    puts("PASS packed completion, code, bounds, tracking, bounded retries and reset");
 }

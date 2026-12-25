@@ -102,4 +102,37 @@ struct CounterPoll {
 };
 
 extern void pace_counter(uint32_t site, uint32_t addr, uint32_t value);
+
+inline bool blit_pacing_enabled()
+{
+#if defined(MACEMU_HAVE_TICK_WAIT) && !defined(BOOKMAC_TIMING_RELEASE)
+	static const bool on=[] {
+		const char *s=getenv("MACEMU_BLIT_PACING");
+		return s && s[0]=='1' && !s[1];
+	}();
+	return on;
+#else
+	return false;
+#endif
+}
+
+// Only consider guest loops completing full screen copies consistently
+// faster than the display. An interruptible yield never advances a clock.
+struct BlitPoll {
+	uint64_t last=0;
+	unsigned streak=0;
+	unsigned observe(uint64_t now,bool eligible) {
+		uint64_t interval=now-last;
+		last=now;
+		if (interval<2000 || interval>=14500) {
+			streak=0;
+			return 0;
+		}
+		if (streak<3) ++streak;
+		if (streak<3 || !eligible) return 0;
+		unsigned slack=(14500-interval)/3;
+		return slack<100 ? 0 : slack<1000 ? slack : 1000;
+	}
+};
+extern void pace_blit();
 #endif

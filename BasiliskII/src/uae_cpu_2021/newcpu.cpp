@@ -1768,6 +1768,14 @@ static __attribute__((noinline)) bool try_arm64_block(uae_u32 pc, uae_u32 opcode
 #endif
 				// Complete each row before checking for trace, interrupt or
 				// tick delivery. A rejected later row resumes at this DBRA target.
+#ifdef MACEMU_HAVE_TICK_WAIT
+				if (out!=pc && frame && length>=32 && r.other-frame==length-16 &&
+					!verify && !regs.spcflags && !regs.intmask && blit_pacing_enabled()) {
+					const auto &v=VideoMonitors.front()->get_current_mode();
+					if (v.y>=2 && v.bytes_per_row>=16 && r.other-r.row==v.bytes_per_row)
+						pace_blit();
+				}
+#endif
 				if (++laps==limit || out!=pc || regs.spcflags || regs.t0 || regs.t1 ||
 					emulated_ticks>=65512 || spans==a64leaf::Off) break;
 			}

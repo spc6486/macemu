@@ -3,6 +3,17 @@
 #include <cstdio>
 int main()
 {
+	BlitPoll blit;
+	assert(!blit.observe(100000,true));
+	assert(!blit.observe(110000,true));
+	assert(!blit.observe(120000,true));
+	assert(blit.observe(130000,true)==1000);
+	assert(!blit.observe(140000,false));
+	assert(blit.observe(153000,true)==500);
+	assert(!blit.observe(168000,true));
+	assert(!blit.observe(178000,true));
+	assert(!blit.observe(179000,true));
+	assert(!blit.observe(500,true));
 	unsetenv("MACEMU_ADAPTIVE_PACING");
 	assert(!adaptive_pacing_enabled());
 	setenv("MACEMU_ADAPTIVE_PACING","10",1);
