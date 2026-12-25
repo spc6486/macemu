@@ -92,6 +92,9 @@ using std::string;
 #include "video.h"
 #include "emul_op.h"
 #include "prefs.h"
+#ifdef BOOKMAC_COMBINED
+#include "bookmac_prefs.h"
+#endif
 #include "prefs_editor.h"
 #include "macos_util.h"
 #include "user_strings.h"
@@ -653,6 +656,9 @@ int main(int argc, char **argv)
 		gtk_init(&argc, &argv);
 		gui_startup();
 	}
+#endif
+#ifdef BOOKMAC_COMBINED
+	bookmac_apply();
 #endif
 
 	// Install the handler for SIGSEGV

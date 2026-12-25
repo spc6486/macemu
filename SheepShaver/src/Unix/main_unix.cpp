@@ -98,6 +98,9 @@
 #include "main.h"
 #include "version.h"
 #include "prefs.h"
+#ifdef BOOKMAC_COMBINED
+#include "bookmac_prefs.h"
+#endif
 #include "prefs_editor.h"
 #include "cpu_emulation.h"
 #include "emul_op.h"
@@ -990,6 +993,9 @@ int main(int argc, char **argv)
 		gtk_init(&argc, &argv);
 		gui_startup();
 	}
+#endif
+#ifdef BOOKMAC_COMBINED
+	bookmac_apply();
 #endif
 
 #if !EMULATED_PPC

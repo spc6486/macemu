@@ -25,9 +25,17 @@
 using std::string;
 
 #include "prefs.h"
+#ifdef BOOKMAC_COMBINED
+#include "bookmac_prefs.h"
+#endif
 
 // Platform-specific preferences items
 prefs_desc platform_prefs_items[] = {
+#ifdef BOOKMAC_COMBINED
+#define BM_ITEM(key, value, caption) {#key, TYPE_BOOLEAN, false, caption},
+    BOOKMAC_OPTIONS(BM_ITEM)
+#undef BM_ITEM
+#endif
 #ifdef SHEEPSHAVER
 	{"ether", TYPE_STRING, false,          "device name of Mac ethernet adapter"},
 	{"etherconfig", TYPE_STRING, false,    "path of network config script"},
@@ -337,6 +345,11 @@ void SavePrefs(void)
 
 void AddPlatformPrefsDefaults(void)
 {
+#ifdef BOOKMAC_COMBINED
+#define BM_DEFAULT(key, value, caption) PrefsAddBool(#key, value);
+    BOOKMAC_OPTIONS(BM_DEFAULT)
+#undef BM_DEFAULT
+#endif
 	PrefsAddBool("keycodes", false);
 	PrefsReplaceString("extfs", "/");
 	PrefsReplaceInt32("mousewheelmode", 1);

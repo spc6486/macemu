@@ -34,6 +34,9 @@
 #include "cdrom.h"
 #include "xpram.h"
 #include "prefs.h"
+#ifdef BOOKMAC_COMBINED
+#include "bookmac_gtk.h"
+#endif
 #include "prefs_editor.h"
 #include "g_resource.h"
 
@@ -444,6 +447,9 @@ static void run_emulator()
 {
 	start_clicked = true;
 	save_volumes();
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::store();
+#endif
 	SavePrefs();
 	gtk_widget_destroy(win);
 }
@@ -464,6 +470,9 @@ static void
 cb_save_settings (GSimpleAction *action, GVariant *parameter, gpointer user_data)
 {
 	save_volumes();
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::store();
+#endif
 	SavePrefs();
 }
 
@@ -594,6 +603,9 @@ bool PrefsEditor(void)
 	g_assert(GTK_IS_APPLICATION_WINDOW (win));
 	gtk_application_add_window(GTK_APPLICATION(app), GTK_WINDOW(win));
 	set_initial_prefs();
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::append(GTK_WIDGET(gtk_builder_get_object(builder, "pane-stack")));
+#endif
 	set_ramsize_combo_box();
 	set_jitcachesize_combo_box();
 	set_hotkey_buttons();

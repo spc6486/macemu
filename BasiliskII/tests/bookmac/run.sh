@@ -10,6 +10,12 @@ trap 'rm -rf -- "$tmp"' EXIT
 "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/tick_wait.cpp" -o "$tmp/tick-wait"
 "$tmp/tick-wait"
 if [[ $(uname -m) == aarch64 ]]; then
+    for variant in -DSHEEPSHAVER -USHEEPSHAVER; do
+        "${CXX:-g++}" -std=c++11 -O2 "$variant" -DHAVE_PTHREAD_COND_INIT "$here/options.cpp" -o "$tmp/options"
+        for choice in default off custom general override; do
+            env -i "$tmp/options" "$choice"
+        done
+    done
     "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/arm64_leaf.cpp" -o "$tmp/leaf"
     timeout 20s "$tmp/leaf"
     "${CXX:-g++}" -std=c++11 -O2 "$here/../../../BasiliskII/tests/bookmac/blocks.cpp" -o "$tmp/blocks"

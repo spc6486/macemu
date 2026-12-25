@@ -37,6 +37,9 @@
 #include "cdrom.h"
 #include "xpram.h"
 #include "prefs.h"
+#ifdef BOOKMAC_COMBINED
+#include "bookmac_gtk.h"
+#endif
 #include "prefs_editor.h"
 
 #define DEBUG 0
@@ -410,6 +413,9 @@ static void window_destroyed(void)
 static void cb_save(...)
 {
 	read_settings();
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::store();
+#endif
 	SavePrefs();
 }
 
@@ -418,6 +424,9 @@ static void cb_start(...)
 {
 	start_clicked = true;
 	read_settings();
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::store();
+#endif
 	SavePrefs();
 	gtk_widget_destroy(win);
 }
@@ -522,6 +531,9 @@ bool PrefsEditor(void)
 	create_serial_pane(notebook);
 	create_memory_pane(notebook);
 	create_jit_pane(notebook);
+#ifdef BOOKMAC_COMBINED
+	bookmac_ui::append(notebook);
+#endif
 	gtk_widget_show(notebook);
 
 	static const opt_desc buttons[] = {
