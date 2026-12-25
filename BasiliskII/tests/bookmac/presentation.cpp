@@ -1,4 +1,4 @@
-// Exercise Basilisk II's SDL2 texture upload without a window or guest disk.
+// Exercise both emulators' SDL2 texture upload without a window or guest disk.
 // Build with function sections so only the presentation path is linked.
 #ifndef DATADIR
 #define DATADIR "."
@@ -15,7 +15,12 @@ int main()
 {
 	const unsigned w = 640, h = 480;
 	static uint8 live[w*h], shadow[w*h];
-	video_mode mode = {w, h, 0x80, VDEPTH_8BIT, w, 0};
+	VIDEO_MODE mode = {};
+	VIDEO_MODE_X = w;
+	VIDEO_MODE_Y = h;
+	VIDEO_MODE_ROW_BYTES = w;
+	using Depth = decltype(VIDEO_MODE_DEPTH);
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_8BIT);
 	the_buffer = live;
 	the_buffer_copy = shadow;
 	assert(SDL_Init(0) == 0);
@@ -35,13 +40,32 @@ int main()
 	sdl_palette_lock = SDL_CreateMutex();
 	sdl_update_video_mutex = SDL_CreateMutex();
 	assert(sdl_palette_lock && sdl_update_video_mutex);
+	unsetenv("MACEMU_VBL_SCAN");
+#ifdef BOOKMAC_VBL_SCAN
+	assert(vbl_scan_requested());
+#else
+	assert(!vbl_scan_requested());
+#endif
+#ifdef MACEMU_IDLE_HINT
+	unsetenv("MACEMU_IDLE_PACING");
+	assert(!idle_scan_enabled());
+#endif
+	for (auto value : {"0", "10", "yes", ""}) {
+		setenv("MACEMU_VBL_SCAN", value, 1);
+		assert(!vbl_scan_requested());
+	}
+	setenv("MACEMU_VBL_SCAN", "1", 1);
+	assert(vbl_scan_requested());
 	frame_skip = 1;
 	assert(can_scan_at_vbl(mode, guest_surface));
 	assert(!can_scan_at_vbl(mode, host_surface));
 	assert(!can_scan_at_vbl(mode, nullptr));
-	mode.depth = VDEPTH_16BIT;
+	the_buffer_copy = nullptr;
 	assert(!can_scan_at_vbl(mode, guest_surface));
-	mode.depth = VDEPTH_8BIT;
+	the_buffer_copy = shadow;
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_16BIT);
+	assert(!can_scan_at_vbl(mode, guest_surface));
+	VIDEO_MODE_DEPTH = Depth(VIDEO_DEPTH_8BIT);
 	frame_skip = 2;
 	assert(!can_scan_at_vbl(mode, guest_surface));
 	frame_skip = 0;

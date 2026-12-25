@@ -626,3 +626,107 @@ reference. Reconcile the following differences before enabling the JIT.
   For a speed setting, compare completed work per second. Check input
   latency and audio in both cases, including on a thermally constrained
   enclosure. The current trials do not establish two reliable presets.
+
+## Synchronized SDL2 display builds and optional idle pacing
+
+Both options default off in generic builds. In a checkout containing
+the display changes, configure each emulator as above. From its clean
+`src/Unix` build directory, use the corresponding command below.
+`-DBOOKMAC_VBL_SCAN` selects synchronized scans for eligible modes in
+the SheepShaver test build and the BookMac Basilisk II release.
+Idle pacing stays off. Use the Basilisk II cold reset flag only if
+the RAM disk warning above is acceptable.
+
+```sh
+make -j1 CXX="g++ -DBOOKMAC_TIMING_RELEASE -DBOOKMAC_VBL_SCAN" SheepShaver
+make -j1 CXX="g++ -DBOOKMAC_COLD_RESET -DBOOKMAC_TIMING_RELEASE -DBOOKMAC_VBL_SCAN" BasiliskII
+```
+
+Set `MACEMU_VBL_SCAN=0` to restore the threaded scan for a session.
+Each build above logs the selected scan, size and depth for each mode.
+Only an exact value of `1` enables either option via the environment.
+The VBL choice requires no JIT. Run each emulator's BookMac test script
+to exercise both the generic and BookMac defaults.
+
+* `MACEMU_VBL_SCAN=1` moves the indexed framebuffer comparison into
+  SheepShaver's `VideoVBL` or Basilisk II's `VideoInterrupt`, immediately
+  before the texture upload. This requires a
+  direct 8-bit surface, a shadow, no VOSF and at most one tick per refresh.
+  The refresh thread continues processing input and palettes. A new
+  mode rechecks eligibility. The headless SDL2 presentation test covers
+  late writes, palette damage, mode guards and the default.
+* `MACEMU_IDLE_PACING=1` lets either emulator omit at most one consecutive
+  comparison after 60 clean scans. A relaxed guest sleep hint is set only
+  around the Unix condition wait. Input, palette changes, new modes and
+  dirty comparisons reset the history. The hint cannot postpone input
+  polling, audio service or guest interrupts. A timer-driven redraw
+  starting during an idle deferral can take one extra refresh. This path
+  requires Linux AArch64, the threaded static scanner, 8-bit or deeper
+  pixels and no additional frame skipping. A VBL-owned mode bypasses it.
+  The counter `idle_scan_skips` records actual deferrals.
+
+### BookMac measurements, December 19–20, 2026
+
+With the physical display off, first check for guest animations. After
+Dark's Fish! kept presenting more than 53 times per second. Turning off
+automatic activation in the guest eliminated the sustained CPU rise.
+The idle experiment used the same quiet System 7.5.5 disk in both arms.
+
+With no translator compiled in, two 25-second pairs per recording in
+opposite orders gave these averages. The display metric is the median
+number of changes per second on seven sampled strips at presentation.
+It measures delivered content and does not measure game logic speed.
+A thermally limited Duke pair was repeated after cooling.
+
+| Basilisk II | Threaded | Synchronized | Device watts, threaded / synchronized |
+| --- | ---: | ---: | ---: |
+| Doom II demo | 29.57 | 33.95 | 9.50 / 9.49 |
+| Duke 3D recording | 43.68 | 49.00 | 9.72 / 9.72 |
+
+For idle pacing, discard the first 90 samples of each four-minute run.
+Two runs per setting per emulator with HDMI off gave the following
+mean process CPU percentages of one core and device power.
+
+| Emulator | Original CPU | Paced CPU | Scans skipped/s | Watts, original / paced |
+| --- | ---: | ---: | ---: | ---: |
+| Basilisk II | 6.09 | 5.03 | 29.2 | 3.20 / 3.18 |
+| SheepShaver | 10.88 | 10.57 | 27.5 | 3.24 / 3.25 |
+
+No comparisons were deferred during the eight measured gameplay windows
+with pacing enabled. These trials support a modest idle CPU reduction.
+They do not establish a power saving or bound all input latency.
+
+### SheepShaver synchronized scans, December 21, 2026
+
+The interpreter build above ran the Doom II attract demo and the Duke
+3D recording on BookMac with idle pacing disabled. Each comparison used
+a fresh copy of System 7.5.5, the same read-only games image, 640×480
+video, the ondemand governor at 600–2400 MHz, 49% brightness and 10%
+volume. The third configuration used the candidate executable with
+`MACEMU_VBL_SCAN=0` to isolate the effect of moving the scan.
+
+For each 30-second recording, count changes at SDL presentation on each
+of seven 320-pixel strips, then take the median rate. Each cell below
+averages three runs paired by round with no active thermal or voltage
+flags in either recording. The metric samples delivered pixel changes.
+Panel refresh and game logic speed require different measurements.
+
+| Demo | Installed changes/s | Synchronized changes/s | Change | Device W, installed / synchronized | Process CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Doom II | 25.78 | 30.25 | +17.3% | 9.36 / 9.17 | 88.81 / 88.90 |
+| Duke 3D | 44.22 | 52.49 | +18.7% | 9.79 / 9.81 | 101.26 / 101.15 |
+
+All six paired results favored synchronized scans. Duke's recording
+varied in scene progression, with gains ranging from 9.8% to 26.6%.
+Four of 21 runs reported a soft thermal limit, all in Duke. The first
+round of three was repeated after longer cooldowns. One additional
+threaded control had a single flagged sample. Restricting the analysis
+to complete three-way rounds, the same binary with scanning off and on
+averaged 25.42 and 30.25 changes/s for Doom (three rounds) and 42.32
+and 51.18 for Duke (two rounds).
+
+All 21 launches had nonzero audio samples, zero measured underruns
+and clean exits. CPU and device power were similar overall. These short
+sessions do not establish sustained thermal savings. Production deployment
+would also require qualifying the new executable hash for Emulator
+Manager's optional PowerPC register monitoring.

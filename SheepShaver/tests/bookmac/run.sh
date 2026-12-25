@@ -29,6 +29,11 @@ read -ra sdl_flags <<< "$(sdl2-config --cflags)"
 flags=(-DHAVE_CONFIG_H -DMEM_BULK -I../kpx_cpu/include -I../kpx_cpu/src
        -I../include -I. -I../CrossPlatform -I../slirp -I../SDL -I..
        "${sdl_flags[@]}" -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread)
+presentation="$here/../../../BasiliskII/tests/bookmac/presentation.cpp"
+"${CXX:-g++}" "${flags[@]}" "$presentation" -o "$tmp/presentation" -lSDL2
+timeout -k 2s 20s "$tmp/presentation"
+"${CXX:-g++}" "${flags[@]}" -DBOOKMAC_VBL_SCAN "$presentation" -o "$tmp/presentation-bookmac" -lSDL2
+timeout -k 2s 20s "$tmp/presentation-bookmac"
 if [[ $(uname -m) == aarch64 ]]; then
     "${CXX:-g++}" "${flags[@]}" "$here/irq_flags.cpp" -o "$tmp/irq"
     timeout -k 2s 20s "$tmp/irq"

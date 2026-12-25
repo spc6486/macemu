@@ -69,6 +69,7 @@
 #include "video_defs.h"
 #include "video_blit.h"
 #include "framebuffer_scan.h"
+#include "idle_scan.h"
 #ifndef USE_CPU_EMUL_SERVICES
 #include "arm64_leaf.h"
 #endif
@@ -658,6 +659,7 @@ public:
 	const VIDEO_MODE &mode;    // Video mode handled by the driver
 
 	bool scan_at_vbl = false;
+	IdleScan idle_scan;
 	bool init_ok;	// Initialization succeeded (we can't use exceptions because of -fomit-frame-pointer)
 	SDL_Surface *s;	// The surface we draw into
 };
@@ -666,7 +668,7 @@ public:
 static void update_display_window_vosf(driver_base *drv);
 #endif
 static void update_display_static(driver_base *drv);
-static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface);
+static bool update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface);
 
 static driver_base *drv = NULL;	// Pointer to currently used driver object
 
@@ -922,7 +924,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 static int present_sdl_video(const VIDEO_MODE *scan_mode, bool *uploaded)
 {
 	if (uploaded) *uploaded = false;
-	if (scan_mode)
+	if (scan_mode && guest_surface)
 		update_display_static_bbox(*scan_mode, guest_surface);
 	// Expose and palette changes can queue damage on the event thread.
 	if (!sdl_update_video_mutex) return 0;
@@ -1068,6 +1070,9 @@ void driver_base::set_video_mode(int flags, int pitch)
 static bool vbl_scan_requested()
 {
 	const char *override_scan = getenv("MACEMU_VBL_SCAN");
+#ifdef BOOKMAC_VBL_SCAN
+	if (!override_scan) return true;
+#endif
 	if (override_scan)
 		return !strcmp(override_scan, "1");
 #ifdef MACEMU_ARM64_LEAF
@@ -2721,7 +2726,7 @@ static void update_display_static(driver_base *drv)
 
 // Static display update (fixed frame rate, bounding boxes based)
 // XXX use NQD bounding boxes to help detect dirty areas?
-static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface)
+static bool update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surface)
 {
 	bool blit = (int)VIDEO_MODE_DEPTH == VIDEO_DEPTH_16BIT;
 
@@ -2757,6 +2762,7 @@ static void update_display_static_bbox(const VIDEO_MODE &mode, SDL_Surface *surf
 	// Refresh display
 	if (nr_boxes)
 		update_sdl_video(surface, nr_boxes, boxes);
+	return nr_boxes != 0;
 }
 
 
@@ -2794,6 +2800,7 @@ static inline void handle_palette_changes(void)
 
 	if (sdl_palette_changed) {
 		sdl_palette_changed = false;
+		drv->idle_scan.reset();
 		drv->update_palette();
 	}
 
@@ -2847,6 +2854,9 @@ static void video_refresh_window_vosf(void)
 }
 #endif // def ENABLE_VOSF
 
+#ifdef MACEMU_IDLE_HINT
+unsigned long idle_scan_skips;
+#endif
 static void video_refresh_window_static(void)
 {
 	// Ungrab mouse if requested
@@ -2862,6 +2872,17 @@ static void video_refresh_window_static(void)
 	if (++tick_counter >= frame_skip) {
 		tick_counter = 0;
 		const VIDEO_MODE &mode = drv->mode;
+#ifdef MACEMU_IDLE_HINT
+		// Input and palette handling keep their original cadence. Never
+		// compound frame skipping or alter the VBL-owned scan path.
+		if (idle_scan_enabled() && frame_skip <= 1 && (int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT) {
+			if (drv->idle_scan.defer(guest_idle_hint().load(std::memory_order_relaxed)))
+				++idle_scan_skips;
+			else
+				drv->idle_scan.observed(update_display_static_bbox(mode, drv->s));
+			return;
+		}
+#endif
 		if ((int)VIDEO_MODE_DEPTH >= VIDEO_DEPTH_8BIT)
 			update_display_static_bbox(mode, drv->s);
 		else
