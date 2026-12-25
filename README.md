@@ -1,17 +1,20 @@
-### BookMac on Raspberry Pi 5
+# BookMac 1.0.0 for Raspberry Pi 5
 
-See [the BookMac build and regression guide](BOOKMAC.md) for the SheepShaver audio and serial fixes on this branch.
+The `bookmac-combined` branch includes ARM64 JIT, synchronized redraw,
+timer pacing and the BookMac stability fixes in both emulators.
+Open **Performance** at launch to configure each one.
+See the [release guide, build instructions and benchmarks](BOOKMAC-COMBINED.md).
 
 #### BasiliskII
 ```
 macOS     x86_64 JIT / arm64 non-JIT
-Linux x86 x86_64 JIT / arm64 non-JIT
+Linux x86 x86_64 JIT / arm64 BookMac JIT
 MinGW x86        JIT
 ```
 #### SheepShaver
 ```
 macOS     x86_64 JIT / arm64 non-JIT
-Linux x86 x86_64 JIT / arm64 non-JIT
+Linux x86 x86_64 JIT / arm64 BookMac JIT
 MinGW x86        JIT
 ```
 ### How To Build

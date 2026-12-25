@@ -1,5 +1,9 @@
 # SheepShaver and Basilisk II on BookMac
 
+For the **combined 1.0.0 release**, use the [current build and settings
+guide](BOOKMAC-COMBINED.md). The following engineering notes cover the
+earlier individual builds and their test flags.
+
 The `bookmac` branch starts at [kanjitalk755/macemu revision 23ea263](https://github.com/kanjitalk755/macemu/commit/23ea263e01198b5726657d48ecf89125484548c9).
 This is the source base used for the BookMac production build. The fork's
 `master` branch tracks upstream separately.
