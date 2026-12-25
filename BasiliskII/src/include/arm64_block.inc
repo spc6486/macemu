@@ -205,13 +205,13 @@ inline PixelMode pixel_mode() {
 
 enum class SpanMode { Off, Combined, Only };
 
-// The selective 68K translator only enters on these four words. Any
+// The selective 68K translator only enters on these words. Any
 // bit absent from their union rules out every kernel. A possible hit
 // still needs the exact opcode, sequence and operand checks below.
 struct MPixelEntry {
     enum : Word {
-        Span=0x3018, Rows=0x2818, Column=0x1c31, Masked=0x2a02,
-        Reject=0xffffu & ~(Span | Rows | Column | Masked)
+        Span=0x3018, Rows=0x2818, Column=0x1c31, Masked=0x2a02, Quad=0x2a01,
+        Reject=0xffffu & ~(Span | Rows | Column | Masked | Quad)
     };
 };
 inline SpanMode indexed_spans() {
@@ -223,6 +223,132 @@ inline SpanMode indexed_spans() {
     }();
     return mode;
 }
+
+inline bool texture_dispatch() {
+    static const bool on=[] {
+        const char *s=getenv("MACEMU_TEXTURE_DISPATCH");
+        return s && !strcmp(s,"1") && multi_enabled() && pixel_mode()==PixelMode::All &&
+            indexed_spans()!=SpanMode::Only && (pixels_only() || mode()==Verify);
+    }();
+    return on;
+}
+
+// Four masked 12-bit indices. The low word of D6 is signed in the
+// palette lookup. Each SUB.L supplies the borrow to the following SUBX.
+struct MQuad {
+    Page page;
+    enum : Word { Length=108, Instructions=36 };
+    static bool matches(const uint8_t *code) {
+        static const uint8_t group[]={
+            0x2a,1,2,0x85,0xfc,0,0,0x3f,0xed,0x9d,0x94,0x83,0x93,0x84,
+            0x1c,0x32,0x58,0,0x1e,0x30,0x60,0,0xe0,0x9f};
+        static const uint8_t end[]={0x23,7,0x59,0x80,0xb0,0xbc,0,0,0,3,0x6c,0x94};
+        for (unsigned i=0;i<4;i++) if (memcmp(code+24*i,group,24)) return false;
+        return !memcmp(code+96,end,12);
+    }
+    bool compile() {
+        Word *p=page.begin(25);
+        if (!p) return false;
+        *p++=landing;
+        *p++=0x29408c02; *p++=0x29419404; // LDP D1..D4
+        for (unsigned i=0;i<4;i++) {
+            *p++=0x13826846; *p++=0x12002cc6; // ROR #26, AND #4095
+            *p++=0x6b040063; *p++=0x5a050042; // SUBS D2,D3 then SBC D1,D4
+            *p++=0xb9000026|(i<<10);
+        }
+        *p++=0x29020c22; *p++=ret;
+        return page.seal(p);
+    }
+    struct Result { Word addr, bits, x, n, z, v, c, delta; };
+    bool run(Word *f,const uint8_t *ram,Word base,Word size,Word pc,Result &out,bool repeat=false) {
+        if (!ram || size<4096+Length || base>~Word(0)-(size-1) || pc<base ||
+            pc-base<4096 || (pc&1) || pc-base>size-Length ||
+            (!repeat && !matches(ram+(pc-base)))) return false;
+        Word dst=f[9]-4;
+        if ((dst&1) || dst<base || dst-base<4096 || dst-base>size-4 ||
+            (dst>=pc ? dst-pc<Length : pc-dst<4)) return false;
+        if (page.failed || (!page.code && !compile())) return false;
+        Word temp[6];
+        reinterpret_cast<void(*)(const Word*,Word*)>(page.code)(f,temp);
+        Word d6=f[6], packed=0;
+        for (unsigned i=0;i<4;i++) {
+            Word index=f[10]+temp[i];
+            if (index<base || index-base<4096 || index-base>=size) return false;
+            d6=(d6&~255u)|ram[index-base];
+            Word colour=f[8]+Word(int16_t(d6));
+            if (colour<base || colour-base<4096 || colour-base>=size) return false;
+            packed|=Word(ram[colour-base])<<(8*i); // four MOVE.B / ROR.L #8
+        }
+        // One store follows all reads. Commit only once the last lookup
+        // succeeds. X comes from SUBQ, NZVC from CMP.L #3,D0.
+        Word old=f[0], count=old-4, cmp=count-3;
+        f[0]=count; f[1]=temp[4]; f[2]=temp[5]; f[5]=temp[3];
+        f[6]=d6; f[7]=packed; f[9]=dst;
+        out={dst,packed,Word(old<4),cmp>>31,Word(!cmp),count&~cmp&0x80000000u?1u:0u,
+             Word(count<3),int32_t(count)>=3?0u:Word(Length)};
+        return true;
+    }
+};
+
+// An SRW / LBZX / CMPLWI column has two possible entry blocks. Opaque
+// pixels take STBUX, transparent ones advance the address without a store.
+struct PMasked {
+    Page page;
+    static bool entry(Word a,Word b,Word c,Word d) {
+        return a==0x7cc05430 && b==0x7c0700ae && c==0x280000ff &&
+               (d==0x41a20028 || d==0x4082ffe0);
+    }
+    static bool matches(const uint8_t *ram,Word base,Word size,Word pc) {
+        if (!ram || size<4096+64 || base>~Word(0)-(size-1) || pc<base ||
+            (pc&3) || pc-base<4096 || pc-base>size-64) return false;
+        // The fallthrough at +32 is never executed here.
+        static const Word code[]={0x7cc05430,0x7c0700ae,0x280000ff,0x41a20028,
+            0x7c0400ae,0x7c0859ee,0x7cc61a14,0x42200008,0,
+            0x7cc05430,0x7c0700ae,0x280000ff,0x4082ffe0,
+            0x7cc61a14,0x7d085a14,0x4200ffc4};
+        for (unsigned i=0;i<16;i++) if (i!=8) {
+            Word op;
+            memcpy(&op,ram+(pc-base)+4*i,4);
+            if (__builtin_bswap32(op)!=code[i]) return false;
+        }
+        return true;
+    }
+    bool compile() {
+        // X0 GPRs, X1 RAM, W2 base, W3 size. LSRV X uses the low six
+        // bits of r10 and a zero-extended r6 for PPC shifts of 32..63.
+        // Check [4096,size) before each LDRB. 256 skips, -1 falls back.
+        static const Word ops[]={
+            landing,0xb9401804,0xb9402805,0xb9401c06,0xb9401007,
+            0x9ac52484,0x0b0400c4,0x4b020084,0x7140049f,0x54000203,
+            0x6b03009f,0x540001c2,0x38644824,0x7103fc9f,0x54000120,
+            0x0b0400e4,0x4b020084,0x7140049f,0x540000e3,0x6b03009f,
+            0x540000a2,0x38644820,ret,0x52802000,ret,0x12800000,ret};
+        Word *p=page.begin(sizeof ops/sizeof *ops);
+        if (!p) return false;
+        memcpy(p,ops,sizeof ops);
+        return page.seal(p+sizeof ops/sizeof *ops);
+    }
+    struct State { Word cr, ctr, addr, next; bool skip; };
+    // Caller matches both paths once per dispatch. No guest pointer
+    // survives a pixel and each write precedes the next texture read.
+    unsigned run(Word *f,const uint8_t *ram,Word base,Word size,Word pc,
+                 const Word *decoded,State &s,bool so) {
+        if (page.failed || (!page.code && !compile())) return 0;
+        Word value=reinterpret_cast<Word(*)(const Word*,const uint8_t*,Word,Word)>
+            (page.code)(f,ram,base,size);
+        if (value>256) return 0;
+        const Word dst=f[8]+f[11];
+        const bool skip=value==256;
+        if (!skip && (dst<base || dst-base<4096 || dst-base>=size || dst-pc<64 ||
+            (decoded[dst>>17]&(1u<<((dst>>12)&31))))) return 0;
+        f[0]=skip ? 255 : value; f[6]+=f[3]; f[8]=dst;
+        s.skip=skip; s.addr=dst;
+        s.cr=(s.cr&0x0fffffffu)|(((skip?2u:8u)|Word(so))<<28);
+        --s.ctr;
+        s.next=pc+(skip?(s.ctr?0:64):(s.ctr?36:32));
+        return skip?7:8;
+    }
+};
 
 // Four MOVE.W / indexed MOVE.L / two stores groups followed by DBRA.
 // Stage all four table reads before writing either destination. Fall

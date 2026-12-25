@@ -15,12 +15,97 @@ int main() {
             bool skip=(op&MPixelEntry::Reject)!=0;
             bool swapped=(__builtin_bswap16(op)&__builtin_bswap16(MPixelEntry::Reject))!=0;
             assert(skip==swapped);
-            if (op==0x3018 || op==0x2818 || op==0x1c31 || op==0x2a02) assert(!skip);
+            if (op==0x3018 || op==0x2818 || op==0x1c31 || op==0x2a02 || op==0x2a01) assert(!skip);
             rejected+=skip;
         }
         assert(rejected==64512);
     }
     std::mt19937 span_random(755);
+    {
+        MQuad q;
+        uint8_t mem[32768]={};
+        const Word pc=4096;
+        const uint16_t part[]={0x2a01,0x0285,0xfc00,0x003f,0xed9d,0x9483,0x9384,
+                               0x1c32,0x5800,0x1e30,0x6000,0xe09f};
+        const uint16_t end[]={0x2307,0x5980,0xb0bc,0,3,0x6c94};
+        for (unsigned i=0;i<54;i++) {
+            uint16_t word=i<48?part[i%12]:end[i-48];
+            mem[pc+2*i]=word>>8; mem[pc+2*i+1]=word;
+        }
+        for (unsigned i=0;i<108;i++) {
+            mem[pc+i]^=1; assert(!q.matches(mem+pc)); mem[pc+i]^=1;
+        }
+        for (unsigned i=8192;i<sizeof mem;i++) mem[i]=span_random();
+        for (unsigned i=0;i<4096;i++) {
+            Word f[16], ref[16];
+            for (auto &v:f) v=span_random();
+            f[0]=i<10?i:i<20?0x80000000u+i-10:f[0];
+            f[6]=(f[6]&0xffff00ffu)|(i&1?0xff00:0);
+            f[8]=16384; f[9]=30000; f[10]=8192;
+            memcpy(ref,f,sizeof f);
+            MQuad::Result r;
+            auto run=[&](){return q.run(f,mem,0,sizeof mem,pc,r);};
+            f[9]=pc+4; assert(!run()); f[9]=ref[9];
+            f[8]=0; assert(!run()); f[8]=ref[8];
+            assert(!memcmp(ref,f,sizeof f) && run());
+            for (unsigned j=0;j<4;j++) {
+                Word v=ref[1]&0xfc00003fu;
+                ref[5]=(v<<6)|(v>>26);
+                uint64_t pair=(uint64_t(ref[1])<<32)|ref[2];
+                pair-=(uint64_t(ref[4])<<32)|ref[3];
+                ref[1]=pair>>32; ref[2]=Word(pair);
+                ref[6]=(ref[6]&~255u)|mem[ref[10]+ref[5]];
+                ref[7]=(ref[7]&~255u)|mem[ref[8]+int16_t(ref[6])];
+                ref[7]=(ref[7]>>8)|(ref[7]<<24);
+            }
+            assert(r.x==(ref[0]<4));
+            ref[0]-=4; ref[9]-=4;
+            assert(!memcmp(ref,f,sizeof f) && r.addr==ref[9] && r.bits==ref[7]);
+            assert(r.c==(ref[0]<3) && r.z==(ref[0]==3) && r.n==((ref[0]-3)>>31));
+            assert(r.v==(int64_t(int32_t(ref[0]))-3<INT32_MIN));
+            assert(r.delta==((r.n==r.v)?0:108));
+        }
+    }
+    {
+        PMasked k;
+        const Word pc=4096;
+        Word pages[1]={}, f[32]={};
+        uint8_t mem[16384]={};
+        const Word ops[]={0x7cc05430,0x7c0700ae,0x280000ff,0x41a20028,
+            0x7c0400ae,0x7c0859ee,0x7cc61a14,0x42200008,0x48000020,
+            0x7cc05430,0x7c0700ae,0x280000ff,0x4082ffe0,
+            0x7cc61a14,0x7d085a14,0x4200ffc4};
+        for (unsigned i=0;i<16;i++) {
+            Word op=__builtin_bswap32(ops[i]); memcpy(mem+pc+4*i,&op,4);
+        }
+        for (unsigned i=0;i<64;i++) {
+            mem[pc+i]^=1;
+            assert(k.matches(mem,0,sizeof mem,pc)==(i/4==8));
+            mem[pc+i]^=1;
+        }
+        for (Word i=0;i<4096;i++) {
+            f[3]=span_random(); f[4]=12288; f[6]=span_random();
+            f[10]=i%128; f[11]=320; f[8]=15000;
+            f[7]=8192-Word(uint64_t(f[6])>>(i%64));
+            bool skip=i&128;
+            mem[8192]=skip?255:7; mem[12295]=uint8_t(i);
+            PMasked::State s{}; s.cr=5; s.ctr=(i>>8)%3;
+            Word ct=s.ctr, old=f[6];
+            auto run=[&](){return k.run(f,mem,0,sizeof mem,pc,pages,s,i&1);};
+            f[7]+=8192; assert(!run()); f[7]-=8192;
+            if (!skip) {
+                pages[0]=8; assert(!run()); pages[0]=0;
+                f[4]=0; assert(!run()); f[4]=12288;
+                f[8]=pc-320; assert(!run()); f[8]=15000;
+            }
+            assert(s.ctr==ct && f[6]==old);
+            assert(run()==(skip?7:8) && f[0]==(skip?255:uint8_t(i)));
+            assert(s.skip==skip && s.addr==15320 && f[8]==s.addr && f[6]==old+f[3]);
+            assert(s.ctr==ct-1 && s.next==pc+(skip?(ct==1?64:0):(ct==1?32:36)));
+            assert(s.cr==(((skip?2u:8u)|(i&1))<<28|5));
+        }
+        puts("PASS 4096 quad and 4096 masked column cases, guards, flags and both exits");
+    }
     {
         using M=RegisterMoves;
         assert(!M::valid(0,8192,4092,16) && !M::valid(0,8192,4098,16));

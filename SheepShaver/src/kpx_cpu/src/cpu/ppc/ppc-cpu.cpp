@@ -66,6 +66,7 @@ extern uint32 RAMBase, RAMSize;
 extern uint8 *RAMBaseHost;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long range_indexed, range_requests;
+unsigned long texture_laps, texture_checks, texture_skips;
 unsigned long packed_native, span_loops, more_loops, pixel_candidates, pixel_loops, paired_blocks, trace_extensions, branch_fast, forwarded, fast_hits;
 unsigned long fp_transfers, prologue_ops, epilogue_ops, render_ops;
 unsigned long indexed_stores, conditional_ops, float_ops;
@@ -829,6 +830,9 @@ void powerpc_cpu::execute(uint32 entry)
 					if (bi->size==3 && a64leaf::PSample::entry(op,next,bi->di[2].opcode) &&
 						a64leaf::pixel_mode()==a64leaf::PixelMode::All && spans!=a64leaf::SpanMode::Off)
 						kind=a64leaf::PPixel::Kinds; // guarded multi-block sample
+					if (bi->size==4 && a64leaf::PMasked::entry(op,next,bi->di[2].opcode,
+						bi->di[3].opcode) && a64leaf::texture_dispatch())
+						kind=a64leaf::PPixel::Kinds+1;
 					bool extra=kind==a64leaf::PPixel::Advance || kind==a64leaf::PPixel::Pair;
 					if (!extra || a64leaf::pixel_mode()!=a64leaf::PixelMode::Standard)
 						bi->probes|=kind<<5;
@@ -889,7 +893,53 @@ void powerpc_cpu::execute(uint32 entry)
 				if (kind && a64leaf::pixel_mode()!=a64leaf::PixelMode::Control &&
 					(a64leaf::pixels_only() || mode==a64leaf::Native || mode==a64leaf::Verify) &&
 					!is_logging() && spcflags().empty()) {
-					if (kind==a64leaf::PPixel::Kinds) {
+					if (kind==a64leaf::PPixel::Kinds+1) {
+						using Masked=a64leaf::PMasked;
+						static thread_local Masked column;
+						const uint32 start=pc()-(bi->di[3].opcode==0x4082ffe0?36:0);
+						const bool verify=mode==a64leaf::Verify;
+						if (Masked::matches(RAMBaseHost,RAMBase,RAMSize,start)) {
+							uint32 shadow[32], *file=regs().gpr;
+							if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+							Masked::State state{};
+							state.cr=cr().get(); state.ctr=ctr();
+							for (unsigned lap=0;lap<8;lap++) {
+								unsigned count=column.run(file,RAMBaseHost,RAMBase,RAMSize,
+									start,decoded_pages,state,xer().get_so()!=0);
+								if (!count) break;
+								prefix=bi->size;
+								if (verify) {
+									unsigned executed=0;
+									while (executed<8 && pc()-start<64 && pc()!=start+32) {
+										uint32 at=pc(), word=vm_read_memory_4(at);
+										decode(word)->execute(this,word);
+										++executed;
+										if (at==start+28 || at==start+60) break;
+									}
+									++texture_checks;
+									if (executed!=count || pc()!=state.next || ctr()!=state.ctr ||
+										cr().get()!=state.cr || memcmp(file,regs().gpr,sizeof shadow) ||
+										(!state.skip && RAMBaseHost[state.addr-RAMBase]!=file[0])) {
+										++block_errors;
+										mode=a64leaf::Off;
+										break;
+									}
+								} else {
+									if (!state.skip) RAMBaseHost[state.addr-RAMBase]=uint8_t(file[0]);
+									ctr()=state.ctr; cr().set(state.cr); pc()=state.next;
+								}
+								++texture_laps; ++pixel_loops;
+								texture_skips+=state.skip;
+								block_ops+=count; render_ops+=count;
+								chained_ops+=count-(lap?0:prefix);
+								conditional_ops+=2;
+#ifdef MACEMU_COUNT_GUEST
+								guest_executed+=count-(lap?0:prefix);
+#endif
+								if (!state.ctr || !spcflags().empty()) break;
+							}
+						}
+					} else if (kind==a64leaf::PPixel::Kinds) {
 						static thread_local a64leaf::PSample sample;
 						const uint32 start=pc();
 						const bool verify=mode==a64leaf::Verify;

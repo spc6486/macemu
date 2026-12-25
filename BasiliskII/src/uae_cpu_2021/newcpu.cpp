@@ -59,6 +59,7 @@ static void profile_guest(unsigned key, unsigned family)
 #ifdef MACEMU_ARM64_LEAF
 #include "video.h"
 unsigned long span_repeats, span_loops, more_loops, pixel_candidates, pixel_loops, trace_extensions, branch_fast, forwarded, fast_hits;
+unsigned long texture_laps, texture_checks;
 unsigned long block_ops, block_errors, block_loads, linked_blocks;
 unsigned long adaptive_trials, adaptive_pauses, chained_ops, dbra_ops, byte_reads, post_reads;
 unsigned long leaf_ops, leaf_errors, leaf_extended;
@@ -1674,6 +1675,48 @@ static __attribute__((noinline)) bool try_arm64_block(uae_u32 pc, uae_u32 opcode
     // cache. Avoid classifying every interpreted opcode in that mode.
     static thread_local auto mode = a64leaf::mode();
     const bool general_blocks = mode != a64leaf::Off && mode != a64leaf::Transfers;
+	if (cft_map(opcode)==Pixel::Quad && a64leaf::texture_dispatch() && CPUType>=2) {
+		using Quad=a64leaf::MQuad;
+		static thread_local Quad kernel;
+		static thread_local bool enabled=true;
+		const bool verify=mode==a64leaf::Verify;
+		if (enabled && (verify || a64leaf::pixels_only())) {
+			uint32 shadow[16], *file=regs.regs;
+			if (verify) { memcpy(shadow,file,sizeof shadow); file=shadow; }
+			Quad::Result r;
+			unsigned laps=0;
+			while (!regs.spcflags && !regs.t0 && !regs.t1 &&
+			       emulated_ticks<65536-Quad::Instructions &&
+			       kernel.run(file,RAMBaseHost,RAMBaseMac,RAMSize,pc,r,laps!=0)) {
+				if (verify) {
+					for (unsigned i=0;i<Quad::Instructions;i++) {
+						unsigned raw=cft_map(ReadMacInt16(m68k_getpc()));
+						(*cpufunctbl[raw])(raw);
+					}
+					++texture_checks;
+					if (memcmp(file,regs.regs,sizeof shadow) || m68k_getpc()!=pc+r.delta ||
+						ReadMacInt32(r.addr)!=r.bits || GET_XFLG()!=r.x ||
+						GET_NFLG()!=r.n || GET_ZFLG()!=r.z || GET_CFLG()!=r.c || GET_VFLG()!=r.v) {
+						++block_errors;
+						enabled=false;
+					}
+				} else {
+					WriteMacInt32(r.addr,r.bits);
+					SET_XFLG(r.x); SET_NFLG(r.n); SET_ZFLG(r.z);
+					SET_CFLG(r.c); SET_VFLG(r.v);
+					m68k_setpc(pc+r.delta);
+				}
+				++texture_laps; ++pixel_loops;
+				block_ops+=Quad::Instructions;
+				emulated_ticks+=Quad::Instructions-(laps==0);
+#ifdef MACEMU_COUNT_GUEST
+				guest_executed+=Quad::Instructions-(laps==0);
+#endif
+				if (++laps==8 || r.delta || !enabled) break;
+			}
+			if (laps) return true;
+		}
+	}
 	if (cft_map(opcode)==Pixel::Span && a64leaf::indexed_spans()!=a64leaf::SpanMode::Off &&
 		a64leaf::multi_enabled() &&
 		a64leaf::pixel_mode()==a64leaf::PixelMode::All &&
