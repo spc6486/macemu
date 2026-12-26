@@ -10,7 +10,7 @@ for follow-up results on the experimental branch.
 **Keep the production emulators.** The experimental path passed the
 selected correctness checks. It did not deliver a repeatable throughput
 or energy advantage. The results below apply to source f37594e7 on
-arm64-jit. See [build and test controls](BOOKMAC.md#experimental-linux-aarch64-blocks).
+arm64-jit. See [build and test controls](BOOKMAC-HISTORY.md#experimental-linux-aarch64-blocks).
 
 ## 1. Gameplay profiles
 
@@ -1008,7 +1008,7 @@ This series used a Raspberry Pi 5 on its normal ondemand policy
 (600 MHz to 2.4 GHz), a fixed HDMI brightness for gameplay, 10% volume
 and disposable Mac OS 7.5.5 disks. Guest screen saver activation was
 disabled in every comparison. The earlier JIT control was 5e816151.
-Use the selective pixels configuration in BOOKMAC.md. Match the video
+Use the selective pixels configuration in BOOKMAC-HISTORY.md. Match the video
 scan setting on both sides when comparing CPU work.
 
 #### Fixed work
@@ -1233,7 +1233,7 @@ or leaf mismatches were reported. No production change is recommended.
 22 December 2026, BookMac, experimental `arm64-jit` branch. The
 selective JIT now recovers an unused presentation opportunity on a
 completed packed copy. Both CPU batching experiments remain opt-in.
-See [test settings](BOOKMAC.md#sheepshaver-presentation-and-optional-row-batching).
+See [test settings](BOOKMAC-HISTORY.md#sheepshaver-presentation-and-optional-row-batching).
 
 ### Why Duke 3D lost visible updates
 
@@ -1410,7 +1410,7 @@ BookMac, including comparisons against a full scan.
 
 ### Trial protocol
 
-Used the [selective settings](BOOKMAC.md#sheepshaver-presentation-and-optional-row-batching)
+Used the [selective settings](BOOKMAC-HISTORY.md#sheepshaver-presentation-and-optional-row-batching)
 with optional batching off and the SheepShaver VIA retry enabled.
 Normal 600–2400 MHz ondemand, AC with no charging, display on with
 fixed brightness, 10% volume, no connected VNC viewer, disposable
@@ -1433,7 +1433,7 @@ and cannot establish sustained performance on a passively cooled unit.
 ## Register transfers and adaptive pacing
 
 BookMac, 23–24 December 2026. Tested `92d87f44` on `arm64-jit`.
-Keep the [two options](BOOKMAC.md#register-transfers-and-adaptive-pacing)
+Keep the [two options](BOOKMAC-HISTORY.md#register-transfers-and-adaptive-pacing)
 independent. Adaptive pacing showed a reliable reduction in CPU use
 in Doom II. The evidence for a general speedup from register translation
 is mixed. Both options remain off by default.

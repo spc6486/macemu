@@ -1,9 +1,9 @@
 # BookMac 1.0.0 for Raspberry Pi 5
 
-The `bookmac-combined` branch includes ARM64 JIT, synchronized redraw,
+The `bookmac` branch includes ARM64 JIT, synchronized redraw,
 timer pacing and the BookMac stability fixes in both emulators.
 Open **Performance** at launch to configure each one.
-See the [release guide, build instructions and benchmarks](BOOKMAC-COMBINED.md).
+See the [release guide, build instructions and benchmarks](BOOKMAC.md).
 
 #### BasiliskII
 ```
